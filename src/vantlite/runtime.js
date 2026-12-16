@@ -330,7 +330,11 @@ local function vlProto(vlPid)
   p.uvs={}
   for vlI=1,nu do p.uvs[vlI]=vlRi() end
   local nin=vlRi()
-  p.code={}
+  -- Idea 11: la instruccion se materializa como CLOSURE compuesta al cargar
+  -- (opcode y operandos horneados como upvalues por instruccion); no queda
+  -- array plano de opcodes que una spec estatica pueda tabular: hay que
+  -- ejecutar las closures para leer el programa.
+  p.cx={}
   for vlI=1,nin do
     local wire=vlRi()
     local o=p.upm[(wire-1-(p.lseed+vlI*p.lstep)%127)%127+1]
@@ -339,9 +343,12 @@ local function vlProto(vlPid)
     -- opMask (pilar VantVM): operandos enmascarados con la fase de la
     -- instruccion; des-enmascarar al fetch, la imagen solo tiene la mascara.
     local m=(p.lseed*48271+vlI*p.lstep*69069)%4294967296
-    local rec={wire}
-    for vlJ=2,na+1 do rec[vlJ]=(vlRi()-m)%4294967296 end
-    p.code[vlI]=rec
+    local a,b,c,d
+    if na>=1 then a=(vlRi()-m)%4294967296 end
+    if na>=2 then b=(vlRi()-m)%4294967296 end
+    if na>=3 then c=(vlRi()-m)%4294967296 end
+    if na>=4 then d=(vlRi()-m)%4294967296 end
+    p.cx[vlI]=function() return o,a,b,c,d end
   end
   local npp=vlRi()
   p.laz={}
@@ -453,12 +460,10 @@ local function vlNewClosure(P,UPV,ENV)
     nv.n=m
     VL=nv
   end
-  local code=P.code
   local pc=1
   while true do
-    local rec=code[pc]
-    local o=P.upm[(rec[1]-1-(P.lseed+pc*P.lstep)%127)%127+1]
-    local a,b,c,d=rec[2],rec[3],rec[4],rec[5]
+    -- Idea 11: el fetch consume la closure materializada del proto.
+    local o,a,b,c,d=P.cx[pc]()
 ${br('NIL', 'R[a]=nil pc=pc+1')}
 ${br('BOOL', 'R[a]=(b==1) pc=pc+1')}
 ${br('MOVE', 'R[a]=R[b] pc=pc+1')}
