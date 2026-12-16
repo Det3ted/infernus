@@ -1,0 +1,10 @@
+{
+  "name": "infernus",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Obfuscador de Luau a nivel motor: VantVM + VantLite + KMR2 + Prometheus + anti-tamper",
+  "main": "src/cli.js",
+  "scripts": {
+    "test": "node tests/run.js"
+  }
+}
