@@ -50,6 +50,24 @@ function blockHash(bytes) {
   for (let i = 0; i < bytes.length; i++) h = (h * 33 + bytes[i]) % 4294967296;
   return h;
 }
+// Idea 8 (reasignacion por frame): cada proto permuta el binding opcode<->handler
+// con una permutacion Fisher-Yates derivada de su propia clave de lane y nat.
+// El wire lleva perm[op]; el runtime invierte con la tabla upm del proto.
+function opPerm(mixFn, seed, step, nat) {
+  let st = mixFn(seed, step, nat, 23) >>> 0;
+  const mul = 1 + 2 * (mixFn(st, 1, nat, 3) % 524286);
+  const add = mixFn(mul, 2, st, 4);
+  const arr = [];
+  for (let i = 1; i <= 127; i++) arr.push(i);
+  for (let i = 127; i >= 2; i--) {
+    st = (Math.imul(st, mul) + add) >>> 0;
+    const j = st % i;
+    const t = arr[i - 1]; arr[i - 1] = arr[j]; arr[j] = t;
+  }
+  const inv = {};
+  for (let k = 0; k < 127; k++) inv[arr[k]] = k + 1;
+  return inv;
+}
 function constantKey(c) {
   return c == null
     ? 'nil'
@@ -278,6 +296,8 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null, str
     // asi que el dispatch en efecto cambia mientras el programa avanza y una
     // spec estatica sin las claves por build no decodifica nada.
     const key = keyFixed || (laneKey ? laneKey() : { seed: 0, step: 1 });
+    const perm = opPerm(vlMix, key.seed, key.step, p.nativeIndex || 0);
+    if (process.env.VL_PERM_DBG) console.error('PERMDBG', key.seed, key.step, p.nativeIndex || 0, SC.c1, SC.c2, SC.c3, SC.c4, SC.c5, SC.c6, JSON.stringify(Array.from({length: 8}, (_, k) => perm[k + 1])));
     out.int(key.seed);
     out.int(key.step);
     out.int(p.consts.length);
@@ -300,7 +320,7 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null, str
       } else {
         // Opcode en el alambre rotado por la lane de esta posicion (1-based).
         const l = (key.seed + (idx + 1) * key.step) % 127;
-        encoded = ((opcodes[op] - 1 + l) % 127) + 1;
+        encoded = ((perm[opcodes[op]] - 1 + l) % 127) + 1;
         code.int(encoded);
         // opMask (pilar VantVM): los operandos viajan enmascarados con una
         // fase que evoluciona por instruccion; el runtime des-enmascara al

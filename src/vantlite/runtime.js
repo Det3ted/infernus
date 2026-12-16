@@ -105,7 +105,7 @@ export function runtime(opcodes, natives = [], strs = null, rng = null, sched = 
     return out;
   };
   const tbl = (a) => '{' + a.join(',') + '}';
-  return String.raw`local function vlCreate(vlImage,vlEnv)
+  return String.raw`local function vlCreate(vlImage,vlEnv) 
 local vlNative={${natives.map((s, i) => '[' + (i + 1) + ']=' + s).join(',')}}
 local vlMDam=vlS(${tbl(strs.dam)})
 local vlMErr=vlS(${tbl(strs.err)})
@@ -308,6 +308,21 @@ local function vlProto(vlPid)
   p.maxRegs=vlRi()
   p.lseed=vlRi()
   p.lstep=vlRi()
+  -- Idea 8: permutacion del binding opcode<->handler de este proto
+  -- (Fisher-Yates con su clave de lane y nat); el alambre lleva perm[op].
+  local vlArrP={}
+  for vlI=1,127 do vlArrP[vlI]=vlI end
+  local vlStP=vlMix4(p.lseed,p.lstep,p.nat,23)%4294967296
+  local vlMulP=1+2*(vlMix4(vlStP,1,p.nat,3)%524286)
+  local vlAddP=vlMix4(vlMulP,2,vlStP,4)
+  for vlI=127,2,-1 do
+    vlStP=(vlStP*vlMulP+vlAddP)%4294967296
+    local vlJ=vlStP%vlI
+    local vlT=vlArrP[vlI] vlArrP[vlI]=vlArrP[vlJ+1] vlArrP[vlJ+1]=vlT
+  end
+  local vlUpm={}
+  for vlI=1,127 do vlUpm[vlI]=vlArrP[vlI] end
+  p.upm=vlUpm
   local nc=vlRi()
   p.consts={}
   for vlI=1,nc do p.consts[vlI]=vlPoolVal(vlRi()) end
@@ -318,7 +333,7 @@ local function vlProto(vlPid)
   p.code={}
   for vlI=1,nin do
     local wire=vlRi()
-    local o=(wire-1-(p.lseed+vlI*p.lstep)%127)%127+1
+    local o=p.upm[(wire-1-(p.lseed+vlI*p.lstep)%127)%127+1]
     local na=vlAR[o]
     if not na then error(vlMDam,0) end
     -- opMask (pilar VantVM): operandos enmascarados con la fase de la
@@ -442,7 +457,7 @@ local function vlNewClosure(P,UPV,ENV)
   local pc=1
   while true do
     local rec=code[pc]
-    local o=(rec[1]-1-(P.lseed+pc*P.lstep)%127)%127+1
+    local o=P.upm[(rec[1]-1-(P.lseed+pc*P.lstep)%127)%127+1]
     local a,b,c,d=rec[2],rec[3],rec[4],rec[5]
 ${br('NIL', 'R[a]=nil pc=pc+1')}
 ${br('BOOL', 'R[a]=(b==1) pc=pc+1')}
