@@ -33,9 +33,13 @@ try {
   check('vantlite: determinista por semilla', b.lua === b2.lua);
   const b3 = build(SRC, { engine: 'vantlite', seed: 4242 });
   check('vantlite: dispatch por build', b.lua !== b3.lua);
+  check('cabecera: linea 1 exacta', b.lua.split('\n')[0] === '-- this file is Protect by Infernus');
+  check('cff: maquina de estados en el dispatch', b.lua.includes('%16384'));
+  check('cff: nada de cadena plana con opcodes visibles', !b.lua.includes('elseif o=='));
   const leaks = ['Hyperium', 'Infernus', 'VantLite', 'imagen daniada', 'error de ejecucion',
     'bloque alterado', 'REPORT', 'VLR4', 'Damaged image', 'integrity'];
-  const found = leaks.filter((w) => b.lua.includes(w));
+  const bodyLeak = b.lua.slice(b.lua.indexOf('\n') + 1);
+  const found = leaks.filter((w) => bodyLeak.includes(w));
   check('anti-leak: sin strings legibles del motor en el output', found.length === 0 && JSON.stringify(found));
   const idLeaks = b.lua.match(/\bvl[A-Z][A-Za-z0-9]*/g) || [];
   check('anti-leak ids: rename lexico completo (ningun vl*)', idLeaks.length === 0 && JSON.stringify(idLeaks));

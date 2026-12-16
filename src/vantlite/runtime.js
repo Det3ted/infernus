@@ -17,12 +17,58 @@ const ARITY = {
   ITER: 4,
 };
 
-export function runtime(opcodes, natives = [], strs = null) {
+import cipher from './cipher.js';
+
+export function runtime(opcodes, natives = [], strs = null, rng = null) {
   if (!strs) throw new Error('VantLite: runtime strings required (anti-leak)');
   const ar = Object.entries(opcodes)
     .map(([name, op]) => `[${op}]=${ARITY[name]}`)
     .join(',');
-  const br = (name, body) => `elseif o==${opcodes[name]} then ${body}`;
+  const H = [['K', 'R[a]=P.consts[b]\n      pc=pc+1']];
+  const br = (name, body) => { H.push([name, body]); return ''; };
+  // CFF estilo Prometheus: el dispatch es una maquina de estados con ids de
+  // estado por build (transformacion modular T(x)=(a*x+b)%16384, invertible),
+  // bloques barajados y repartidos en 3 rondas. Nunca una cadena if/elseif
+  // plana legible: el mapa wire->handler exige lane + permutacion + T.
+  const emitDispatch = () => {
+    const bodies = {};
+    for (const [n, b] of H) bodies[n] = b;
+    const names = rng ? cipher.shuffled(Object.keys(bodies), rng) : Object.keys(bodies);
+    const base = {};
+    names.forEach((n) => { base[n] = opcodes[n]; });
+    const k1 = Math.ceil(names.length / 3);
+    const k2 = Math.ceil((names.length * 2) / 3);
+    const rounds = [names.slice(0, k1), names.slice(k1, k2), names.slice(k2)];
+    let a = 1;
+    let bb = 0;
+    if (rng) {
+      for (;;) {
+        a = 1 + 2 * (cipher.u32(rng) % 8191);
+        bb = cipher.u32(rng) % 16384;
+        let ok = true;
+        for (const n of names) {
+          if (!ok) break;
+          const v1 = (a * opcodes[n] + bb) % 16384;
+          const v2 = (a * v1 + bb) % 16384;
+          if (v1 === 0 || v2 === 0) ok = false;
+        }
+        if (ok) break;
+      }
+    }
+    const T = (x) => (a * x + bb) % 16384;
+    const id = (n, r) => { let v = base[n]; for (let i = 0; i < r; i++) v = T(v); return v; };
+    let out = 'local st=o\nfor vlR=1,3 do\n';
+    for (let r = 0; r < 3; r++) {
+      out += 'while st~=0 do\n';
+      rounds[r].forEach((n, i) => {
+        out += (i === 0 ? 'if' : 'elseif') + ' st==' + id(n, r) + ' then do ' + bodies[n] + ' end st=0\n';
+      });
+      out += 'else break end\nend\n';
+      if (r < 2) out += 'if st~=0 then st=(st*' + a + '+' + bb + ')%16384 end\n';
+    }
+    out += 'end\nif st~=0 then error(vlMErr,0) end\n';
+    return out;
+  };
   const tbl = (a) => '{' + a.join(',') + '}';
   return String.raw`local function vlCreate(vlImage,vlEnv)
 local vlNative={${natives.map((s, i) => '[' + (i + 1) + ']=' + s).join(',')}}
@@ -154,9 +200,6 @@ local function vlNewClosure(P,UPV,ENV)
     local rec=code[pc]
     local o=(rec[1]-1-(P.lseed+pc*P.lstep)%127)%127+1
     local a,b,c,d=rec[2],rec[3],rec[4],rec[5]
-${'    '}if o==${opcodes.K} then
-      R[a]=P.consts[b]
-      pc=pc+1
 ${br('NIL', 'R[a]=nil pc=pc+1')}
 ${br('BOOL', 'R[a]=(b==1) pc=pc+1')}
 ${br('MOVE', 'R[a]=R[b] pc=pc+1')}
@@ -302,10 +345,7 @@ ${br('TAIL', `local f=R[a]
 ${br('TAILOPEN', `local f=R[a]
       if f==nil then error(vlMErr,0) end
       return f(vlUnpack(R,a+1,top))`)}
-    else
-      error(vlMErr,0)
-    end
-  end
+${emitDispatch()}  end
   end
 end
 local vlRoot

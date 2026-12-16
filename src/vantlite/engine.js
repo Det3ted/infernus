@@ -84,7 +84,7 @@ local vlEnvironment
 pcall(function() if type(getfenv)=="function" then vlEnvironment=getfenv(1) end end)
 if type(vlEnvironment)~="table" then pcall(function() vlEnvironment=_ENV end) end
 if type(vlEnvironment)~="table" then vlEnvironment=_G end
-${renameOutsideStrings(runtime(opcodes, natives, strs), {})}
+${renameOutsideStrings(runtime(opcodes, natives, strs, rng), {})}
 local vlExecute=vlCreate(vlImage,vlEnvironment)
 vlImage=nil
 return vlExecute(...)
@@ -116,7 +116,7 @@ end)(${opts.expression ? '' : '...'})`;
     wrapped,
     makeLocalMap(opts.seedHex || 'infernus', names, RESERVED),
   );
-  const lua = (opts.expression ? '' : 'return ') + compact(renamed) + '\n';
+  const lua = '-- this file is Protect by Infernus\n' + (opts.expression ? '' : 'return ') + compact(renamed) + '\n';
   return {
     lua,
     stats: {
