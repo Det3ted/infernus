@@ -22,7 +22,7 @@ try {
   const b = build(SRC, { seed: 777 });
   check('infernus: build completo', typeof b.lua === 'string' && b.lua.length > 1000);
   check('infernus: un solo engine (sin selector)', b.engine === 'infernus');
-  check('infernus: wire VLR5 (lanes + bloques cifrados)', b.stats && b.stats.wire === 'VLR5' && b.stats.lanes === true && b.stats.blocks === true);
+  check('infernus: wire VLR6 (lanes + bloques cifrados + records entrelazados)', b.stats && b.stats.wire === 'VLR6' && b.stats.lanes === true && b.stats.blocks === true);
   const b2 = build(SRC, { seed: 777 });
   check('infernus: determinista por semilla', b.lua === b2.lua);
   const b3 = build(SRC, { seed: 4242 });
@@ -87,7 +87,7 @@ if okf then __p("__OUT|" .. table.concat(__out, "||")) else __p("__ERR|" .. tost
     if (fs.existsSync(COMPILE)) {
       const cf = '/tmp/infer_compile_' + Math.random().toString(36).slice(2) + '.lua';
       fs.writeFileSync(cf, build(SRC_EXEC, { seed: 2718 }).lua);
-      try { execFileSync(COMPILE, [cf], { encoding: 'utf8' }); check('luau-compile: output compila limpio', true); }
+      try { execFileSync(COMPILE, [cf], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }); check('luau-compile: output compila limpio', true); }
       catch (e) { check('luau-compile: output compila limpio', false); }
       finally { try { fs.unlinkSync(cf); } catch {} }
     }

@@ -12,7 +12,7 @@ export function build(source, opts = {}) {
   const seed = buildSeed(opts.seed);
   const seedHex = seed.toString(16).padStart(10, '0').slice(-10);
   const r = buildInfernus(String(source), { seedHex, nativeFactories: !!opts.nativeFactories });
-  return { engine: 'infernus', seed, lua: r.lua, stats: r.stats };
+  return { engine: 'infernus', seed, lua: r.lua, stats: r.stats, dbg: r.dbg };
 }
 
 export default { build, POLICY };

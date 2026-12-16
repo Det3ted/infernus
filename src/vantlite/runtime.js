@@ -19,8 +19,11 @@ const ARITY = {
 
 import cipher from './cipher.js';
 
-export function runtime(opcodes, natives = [], strs = null, rng = null) {
+export function runtime(opcodes, natives = [], strs = null, rng = null, sched = null, aliases = []) {
   if (!strs) throw new Error('VantLite: runtime strings required (anti-leak)');
+  const SC = sched || { c1: 48271, c2: 69069, c3: (1103515245 % 2097152) + 1, c4: 977, c5: 40503, c6: 33 };
+  const ce = (v) => cipher.numExpr(v >>> 0, rng);
+  const tblA = (a) => '{' + a.join(',') + '}';
   const ar = Object.entries(opcodes)
     .map(([name, op]) => `[${op}]=${ARITY[name]}`)
     .join(',');
@@ -110,15 +113,46 @@ local vlMBlok=vlS(${tbl(strs.blok)})
 local vlHookName=vlS(${tbl(strs.hook)})
 local vlMagicOk=vlS(${tbl(strs.magic)})
 local vlByte,vlSub,vlFloor=string.byte,string.sub,math.floor
-local function vlUS(vlS)
-  local vlT={}
-  for vlI=1,#vlS do vlT[vlI]=vlChars[(vlByte(vlS,vlI)-vlKey)%256] end
-  return table.concat(vlT)
+-- Schedule UNROLLED (idea 4): constantes por build como expresiones, la
+-- master pasa por 5 rondas con constantes distintas; sin loop reconocible.
+local vlC1=(${ce(SC.c1)})
+local vlC2=(${ce(SC.c2)})
+local vlC3=(${ce(SC.c3)})
+local vlC4=(${ce(SC.c4)})
+local vlC5=(${ce(SC.c5)})
+local vlC6=(${ce(SC.c6)})
+-- vlMix: la MISMA mezcla unrolled del packer (multiplicadores chicos:
+-- productos < 2^53, exactos igual en doubles de Lua y de JS).
+local function vlMix4(vlA,vlB,vlC,vlD)
+  local vlV=(vlA*vlC1+vlC2+vlB)%4294967296
+  vlV=(vlV*vlC3+vlC4+vlC)%4294967296
+  vlV=(vlV*vlC5+vlC6+vlD)%4294967296
+  vlV=(vlV*vlC1+vlC2+(vlB+vlC)%4294967296)%4294967296
+  vlV=(vlV*vlC3+vlC4+(vlA+vlD)%4294967296)%4294967296
+  return vlV
+end
+-- Orden de los 4 campos de un record: derivado de la master (k-esima
+-- permutacion de {1,2,3,4}); no viaja en el wire.
+local function vlOrder4()
+  local vlK=vlMix4(vlM,77,3,5)%24
+  local vlF={1,2,3,4}
+  local vlO={}
+  local vlFac={[3]=6,[2]=2,[1]=1,[0]=1}
+  for vlI=3,0,-1 do
+    local vlJ=vlFloor(vlK/vlFac[vlI])%(vlI+1)
+    vlO[#vlO+1]=table.remove(vlF,vlJ+1)
+  end
+  return vlO
 end
 local vlPack=table.pack or function(...) return {n=select('#',...),...} end
 local vlUnpack=table.unpack or unpack
 local vlPos=1
-local vlOffs,vlLens
+-- Keystream del CONTENEDOR (magia, templates, pool, records de programa):
+-- un solo estado derivado de la master que avanza byte a byte. Los bloques
+-- viajan con su propio LCG y no lo tocan.
+local vlK=vlM
+local vlBlocksStart=0
+local vlRSt={}
 local function vlRb()
   local b=vlByte(vlImage,vlPos)
   if not b then error(vlMDam,0) end
@@ -134,24 +168,34 @@ local function vlRi()
     sh=sh*128
   end
 end
--- VLR5.1: varints codificados con la STRK (tabla de lens) y schedule de
--- claves derivadas en cadena. La master vlM llega del prelude (mezcla de la
--- STRK por varargs y una constante por build); la clave de cada bloque =
--- f(vlM, hash ya verificado del padre, id), la de las raices con ph=0.
-local function vlRiK()
+-- Lectores del CONTENEDOR: todo byte pasa por el keystream (nada plano).
+-- Campo de record a ANCHO FIJO (5 bytes, 32 bits): espejo del packer.
+local function vlRf()
+  local vlB1,vlB2,vlB3,vlB4,vlB5=vlRb(),vlRb(),vlRb(),vlRb(),vlRb()
+  return (vlB1-128)+(vlB2-128)*128+(vlB3-128)*16384+(vlB4-128)*2097152+vlB5*268435456
+end
+local function vlRz()
+  local b=vlByte(vlImage,vlPos)
+  if not b then error(vlMDam,0) end
+  vlPos=vlPos+1
+  vlK=(vlK*vlC1+vlC2)%4294967296
+  return (b-vlK%256)%256
+end
+local function vlRzi()
   local n,sh=0,1
   while true do
-    local b=(vlRb()-vlKey)%256
+    local b=vlRz()
     n=n+(b%128)*sh
     if b<128 then return n end
     sh=sh*128
   end
 end
-local function vlKeyFor(ph,bid)
-  local m=vlM
-  local kz=(m*48271+ph*69069+bid*2654435761)%4294967296
-  local km=1+2*((ph+bid*977+m)%524286)
-  local ka=(m+ph*33+bid*40503)%4294967296
+-- Clave de cada bloque = f(vlM, hash ya verificado del padre, id, hash del
+-- PROPIO bloque) via la schedule unrolled; la de las raices con ph=0,cs=0.
+local function vlKeyFor(ph,bid,cs)
+  local kz=vlMix4(vlM,ph or 0,bid,cs or 0)
+  local km=1+2*(vlMix4(kz,bid,ph or 0,cs or 0)%524286)
+  local ka=vlMix4(km,cs or 0,vlM,ph or 0)
   return km,ka,kz
 end
 local function vlRs(n)
@@ -160,34 +204,89 @@ local function vlRs(n)
   vlPos=vlPos+n
   return s
 end
-local vlMagic=vlUS(vlRs(4))
-if vlMagic~=vlMagicOk then error(vlMDam,0) end
-local vlTemplates=vlRi()
-for vlI=1,vlTemplates do vlRs(vlRi()) end
+local vlMagicT={}
+for vlI=1,4 do vlMagicT[vlI]=vlChars[vlRz()] end
+if table.concat(vlMagicT)~=vlMagicOk then error(vlMDam,0) end
+local vlTemplates=vlRzi()
+for vlI=1,vlTemplates do
+  local vlN=vlRzi()
+  for vlJ=1,vlN do vlRz() end
+end
 local vlPool={}
-local vlNP=vlRi()
+local vlNP=vlRzi()
 for vlI=1,vlNP do
-  local t=vlRb()
+  -- Clave de la entrada DERIVADA de la master (idea 2): ni el tag ni la
+  -- longitud ni los bytes viajan planos ni con clave estatica de 1 byte.
+  local vlSeed=vlMix4(vlM,77,vlI-1,13)
+  local vlMul=1+2*(vlMix4(vlSeed,3,vlI-1,5)%524286)
+  local vlAdd=vlMix4(vlMul,9,vlM,vlI-1)
+  local vlPst=vlSeed
+  local vlPB=function() vlPst=(vlPst*vlMul+vlAdd)%4294967296 return vlPst%256 end
+  local t=(vlByte(vlImage,vlPos)-vlPB())%256
+  vlPos=vlPos+1
+  local function vlPV()
+    local n,sh=0,1
+    while true do
+      local b=(vlByte(vlImage,vlPos)-vlPB())%256
+      vlPos=vlPos+1
+      n=n+(b%128)*sh
+      if b<128 then return n end
+      sh=sh*128
+    end
+  end
   if t==0 then vlPool[vlI]=nil
   elseif t==1 then vlPool[vlI]=false
   elseif t==2 then vlPool[vlI]=true
-  elseif t==3 then vlPool[vlI]=tonumber(vlUS(vlRs(vlRi())))
-  elseif t==6 then local v=vlRi() vlPool[vlI]=(v%2==0) and v/2 or -(v+1)/2
-  else vlPool[vlI]={vlRs(vlRi())} end
+  elseif t==3 then
+    local vlN=vlPV()
+    local vlS2={}
+    for vlJ=1,vlN do
+      vlS2[vlJ]=vlChars[(vlByte(vlImage,vlPos)-vlPB())%256]
+      vlPos=vlPos+1
+    end
+    vlPool[vlI]=tonumber(table.concat(vlS2))
+  elseif t==6 then
+    local v=vlPV()
+    vlPool[vlI]=(v%2==0) and v/2 or -(v+1)/2
+  else
+    local vlN=vlPV()
+    local vlRaw={}
+    for vlJ=1,vlN do vlRaw[vlJ]=vlByte(vlImage,vlPos) vlPos=vlPos+1 end
+    -- viaja CIFRADA; el estado del keystream al iniciar los bytes queda
+    -- guardado para materializarla al usarse (y re-cifrarla despues).
+    vlPool[vlI]={raw=vlRaw,st=vlPst,mul=vlMul,add=vlAdd}
+  end
 end
 local vlAR={${ar}}
--- Las strings del pool viajan codificadas (STRK) y se materializan solo
--- cuando el proto que las usa se decodifica: un dump del stream descifrado
--- no muestra ninguna string legible del programa.
+-- Strings del pool: permanecen CIFRADAS en todo momento; se descifran solo
+-- al usarse y se vuelven a cifrar con un estado nuevo (idea 10). Un dump del
+-- pool nunca coincide con el del arranque y jamas muestra texto del programa
+-- mas que en el instante del uso.
 local function vlPoolVal(vlI)
   local vlV=vlPool[vlI]
-  if type(vlV)=="table" then
-    vlV=vlUS(vlV[1])
-    vlPool[vlI]=vlV
+  if type(vlV)=="table" and vlV.raw then
+    local vlSt=vlV.st
+    local vlBs={}
+    for vlJ=1,#vlV.raw do
+      vlSt=(vlSt*vlV.mul+vlV.add)%4294967296
+      vlBs[vlJ]=(vlV.raw[vlJ]-vlSt%256)%256
+    end
+    local vlOut={}
+    for vlJ=1,#vlBs do vlOut[vlJ]=vlChars[vlBs[vlJ]] end
+    local vlStr=table.concat(vlOut)
+    -- re-cifrado en caliente: la entrada guardada cambia con cada uso
+    local vlNr={}
+    for vlJ=1,#vlBs do
+      vlSt=(vlSt*vlV.mul+vlV.add)%4294967296
+      vlNr[vlJ]=(vlBs[vlJ]+vlSt%256)%256
+    end
+    vlV.raw=vlNr
+    vlV.st=vlSt
+    return vlStr
   end
   return vlV
 end
-local function vlProto()
+local function vlProto(vlPid)
   local p={}
   p.nat=vlRi()
   p.params=vlRi()
@@ -217,12 +316,21 @@ local function vlProto()
   end
   local npp=vlRi()
   p.laz={}
+  -- Idea 2+3: cada record de hijo lleva {cs,id,off,len} (offset relativo a
+  -- la region de bloques y longitud: NADA de tabla central de lens), en
+  -- orden barajado por build y cada campo desplazado por su fase derivada
+  -- de la master. Recuperarlos exige conocer vlM y recorrer en orden.
+  local vlO4=vlOrder4()
   for vlI=1,npp do
-    -- VLR5.1: el record del hijo solo lleva {checksum, id}; la clave se
-    -- deriva al usarse de la schedule (vlM, hash del padre, id).
-    local cs=vlRi()
-    local bid=vlRi()
-    p.laz[vlI]={cs=cs,id=bid}
+    local vlF={}
+    for vlJ=1,4 do
+      local vlIdx=vlO4[vlJ]
+      vlF[vlIdx]=vlRf()
+    end
+    for vlJ=1,4 do
+      vlF[vlO4[vlJ]]=(vlF[vlO4[vlJ]]-vlMix4(vlM,vlPid or 0,vlO4[vlJ],vlI))%4294967296
+    end
+    p.laz[vlI]={cs=vlF[1],id=vlF[2],off=vlF[3],len=vlF[4]}
   end
   return p
 end
@@ -231,35 +339,40 @@ pcall(function()
   local e=(type(getfenv)=="function" and getfenv(1)) or _ENV or _G
   if type(e)=="table" then vlHook=rawget(e,vlHookName) end
 end)
-local function vlIndex()
-  local nb=vlRi()
-  local lens={}
-  for vlI=1,nb do lens[vlI]=vlRiK() end
-  vlLens={}
-  vlOffs={}
-  local cur=vlPos
-  for vlI=1,nb do
-    vlOffs[vlI-1]=cur
-    vlLens[vlI-1]=lens[vlI]
-    cur=cur+lens[vlI]
-  end
-end
 local function vlLoadBlock(e,ph)
   if e.p then return e.p end
-  local pos=vlOffs[e.id]
-  local len=vlLens[e.id]
-  if not pos or not len then error(vlMDam,0) end
+  local pos=vlBlocksStart+e.off
+  local len=e.len
+  if not pos or not len or len<=0 then error(vlMDam,0) end
   local enc=vlSub(vlImage,pos,pos+len-1)
-  local km,ka,kz=vlKeyFor(ph or 0,e.id)
-  local st=kz
+  local km,ka,kz=vlKeyFor(ph or 0,e.id,e.cs)
+  -- Idea 12: T-tables por build/bloque. La multiplicacion del LCG del
+  -- keystream se sustituye por 4 lookups por byte: en el hot path de
+  -- descifrado no aparece ningun operador aritmetico reconocible.
+  local vlT0,vlT1,vlT2,vlT3={},{},{},{}
+  for vlY=0,255 do
+    vlT0[vlY]=(vlY*km)%4294967296
+    vlT1[vlY]=(vlY*256*km)%4294967296
+    vlT2[vlY]=(vlY*65536*km)%4294967296
+    vlT3[vlY]=(vlY*16777216*km)%4294967296
+  end
+  -- Estado del keystream POR BLOQUE: un bloque ya cargado antes sigue con
+  -- el estado que dejo el ultimo uso (los bytes del archivo ya no son los
+  -- mismos que al arrancar: re-cifrado en caliente, idea 10).
+  local st=vlRSt[e.id] or kz
   local d={}
   for vlI=1,len do
-    st=(st*km+ka)%4294967296
+    local vlB0=st%256
+    local vlB1=vlFloor(st/256)%256
+    local vlB2=vlFloor(st/65536)%256
+    local vlB3=vlFloor(st/16777216)%256
+    st=(((vlT0[vlB0]+vlT1[vlB1])%4294967296+vlT2[vlB2])%4294967296+vlT3[vlB3])%4294967296
+    st=(st+ka)%4294967296
     d[vlI]=string.char((vlByte(enc,vlI)-st%256)%256)
   end
   d=table.concat(d)
-  -- Checksum del bloque YA DESCIFRADO: si el bloque esta parcheado en
-  -- memoria, muere aqui, no al cargar. Reportar primero, corte despues.
+  -- Checksum del bloque YA DESCIFRADO (ademas alimenta la clave de los
+  -- hijos: la integridad no solo verifica, PARTICIPA en la schedule).
   local h=0
   for vlI=1,len do h=(h*33+vlByte(d,vlI))%4294967296 end
   if h~=e.cs then
@@ -269,12 +382,34 @@ local function vlLoadBlock(e,ph)
   local sv,sp=vlImage,vlPos
   vlImage=d
   vlPos=1
-  local p=vlProto()
+  local p=vlProto(e.id)
   p.h=h
   vlImage,vlPos=sv,sp
   e.p=p
+  -- Idea 10: re-cifrado en caliente. El region del bloque en la imagen se
+  -- vuelve a cifrar con un estado nuevo derivado de su contenido ya
+  -- descifrado: un dump posterior no ve los mismos bytes que al arranque.
+  local vlNs=(h+ka)%4294967296
+  local vlRe={}
+  local vlSt2=vlNs
+  for vlI=1,len do
+    local vlB0=vlSt2%256
+    local vlB1=vlFloor(vlSt2/256)%256
+    local vlB2=vlFloor(vlSt2/65536)%256
+    local vlB3=vlFloor(vlSt2/16777216)%256
+    vlSt2=(((vlT0[vlB0]+vlT1[vlB1])%4294967296+vlT2[vlB2])%4294967296+vlT3[vlB3])%4294967296
+    vlSt2=(vlSt2+ka)%4294967296
+    vlRe[vlI]=string.char((vlByte(d,vlI)+vlSt2%256)%256)
+  end
+  vlImage=vlSub(vlImage,1,pos-1)..table.concat(vlRe)..vlSub(vlImage,pos+len)
+  vlRSt[e.id]=vlNs
   return p
 end
+-- Idea 14: resolucion de globals por alias a nivel de modulo. GLOBAL y
+-- SETGLOBAL cierran sobre estas tablas: lecturas SIEMPRE frescas del
+-- ambiente real (un SETGLOBAL posterior se ve al instante), sin proxy.
+local vlAliasG={}
+local vlRealG=nil
 local function vlNewClosure(P,UPV,ENV)
   return function(...)
     local VL=vlPack(...)
@@ -298,8 +433,8 @@ local function vlNewClosure(P,UPV,ENV)
 ${br('NIL', 'R[a]=nil pc=pc+1')}
 ${br('BOOL', 'R[a]=(b==1) pc=pc+1')}
 ${br('MOVE', 'R[a]=R[b] pc=pc+1')}
-${br('GLOBAL', 'R[a]=ENV[P.consts[b]] pc=pc+1')}
-${br('SETGLOBAL', 'ENV[P.consts[a]]=R[b] pc=pc+1')}
+${br('GLOBAL', 'R[a]=vlRealG[vlAliasG[P.consts[b]] or P.consts[b]] pc=pc+1')}
+${br('SETGLOBAL', 'vlRealG[vlAliasG[P.consts[a]] or P.consts[a]]=R[b] pc=pc+1')}
 ${br('UP', 'R[a]=UPV[b].v pc=pc+1')}
 ${br('VALUEUP', 'R[a]=UPV[b] pc=pc+1')}
 ${br('SETUP', 'UPV[a].v=R[b] pc=pc+1')}
@@ -445,19 +580,38 @@ ${emitDispatch()}  end
 end
 local vlRoot
 local function vlBuild()
-  local nprog=vlRi()
+  local nprog=vlRzi()
   local last
+  local vlO4=vlOrder4()
   for vlI=1,nprog do
-    vlRb()
-    local cs=vlRi()
-    local bid=vlRi()
-    last={cs=cs,id=bid}
+    -- Flag del programa desplazado por su fase (nada de byte plano).
+    -- OJO: el pack indexa los programas en BASE 0 (pi=0..n-1); aqui vlI es
+    -- base 1, asi que la fase usa vlI-1 para caer en la MISMA fase.
+    local vlPh0=vlMix4(vlM,vlI-1,0,91)%256
+    vlRz()
+    local vlF={}
+    for vlJ=1,4 do
+      vlF[vlO4[vlJ]]=vlRf()
+    end
+    for vlJ=1,4 do
+      vlF[vlO4[vlJ]]=(vlF[vlO4[vlJ]]-vlMix4(vlM,vlI-1,vlO4[vlJ],91))%4294967296
+    end
+    last={cs=vlF[1],id=vlF[2],off=vlF[3],len=vlF[4]}
   end
-  vlIndex()
+  -- El inicio de la region de bloques es justo donde quedo el cursor.
+  vlBlocksStart=vlPos
   vlRoot=vlLoadBlock(last,0)
 end
 vlBuild()
 if vlRoot.nat>0 and vlNative[vlRoot.nat] then return vlNative[vlRoot.nat] end
+-- Idea 14: el ambiente por el que pasan GLOBAL/SETGLOBAL es un proxy. El
+-- mapa alias->nombre real viaja cifrado con la STRK del build y los nombres
+-- del programa en el pool son SIEMPRE alias, nunca el nombre real.
+do
+  local vlAT={${aliases.map((x) => '{' + tblA(x.a) + ',' + tblA(x.r) + '}').join(',')}}
+  for _,vlT in ipairs(vlAT) do vlAliasG[vlS(vlT[1])]=vlS(vlT[2]) end
+end
+vlRealG=vlEnv
 return vlNewClosure(vlRoot,{},vlEnv)
 end
 `;

@@ -1,3 +1,4 @@
+import { writeFileSync } from 'fs';
 'use strict';
 
 // VantLite's compact register-image container: VLI2 adds prototype code lanes
@@ -58,7 +59,20 @@ function constantKey(c) {
         ? 's:' + Buffer.from(c).toString('hex')
         : typeof c + ':' + String(c);
 }
-function encode(programs, templates, opcodes, layout = null, laneKey = null, strKey = 0, masterKey = 0) {
+function encode(programs, templates, opcodes, layout = null, laneKey = null, strKey = 0, masterKey = 0, sched = null) {
+  const SC = sched || { c1: 48271, c2: 69069, c3: 1103515245 % 2097152 + 1, c4: 977, c5: 40503, c6: 33 };
+  // vlMix: mezcla UNROLLED compartida packer/runtime (idea 4). Solo
+  // multiplicadores chicos (< 2^21): todo producto queda < 2^53 y es EXACTO
+  // igual en doubles de JS y de Lua. Constantes por build (SC).
+  const vlMix = (a, b, c, d) => {
+    let v = (a * SC.c1 + SC.c2 + (b % 4294967296)) % 4294967296;
+    v = (v * SC.c3 + SC.c4 + (c % 4294967296)) % 4294967296;
+    v = (v * SC.c5 + SC.c6 + (d % 4294967296)) % 4294967296;
+    v = (v * SC.c1 + SC.c2 + ((b + c) % 4294967296)) % 4294967296;
+    v = (v * SC.c3 + SC.c4 + ((a + d) % 4294967296)) % 4294967296;
+    return v >>> 0;
+  };
+
   const out = new Writer(),
     pool = [],
     indices = new Map();
@@ -79,6 +93,7 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null, str
       st = (Math.imul(st, k.mul) + k.add) >>> 0;
       o[i] = (buf[i] + (st % 256)) % 256;
     }
+    if (process.env.VL_ENC_DBG) console.log('DBGENC', buf.length, Array.from(o.slice(0, 8)).join(','));
     return o;
   };
   function intern(c) {
@@ -94,16 +109,56 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null, str
     p.protos.forEach(gather);
   }
   programs.forEach((p) => gather(p.proto));
-  // El magic viaja codificado con STRK: un dump de la imagen no ve el
-  // formato del motor en claro.
-  for (const b of Buffer.from(layout ? 'VLR2' : 'VLR5')) out.byte((b + strKey) % 256);
-  out.int(templates.length);
-  for (const t of templates) out.bytes(encBytes(Buffer.from(t)));
-  out.int(pool.length);
-  for (const c of pool) {
-    if (c == null) out.byte(0);
+  // El magic y los templates viajan con keystream LCG propio por build
+  // (nada de clave estatica de 1 byte): la imagen no delata el formato del
+  // motor ni por dump ni por analisis de frecuencias.
+  // UN solo keystream de contenedor (magia, templates, pool y records de
+  // programa): avanza byte a byte, nada del contenedor viaja plano ni con
+  // clave estatica de 1 byte.
+  let ks = masterKey >>> 0;
+  const ksTrace = [];
+  const ksByte = () => {
+    ks = (Math.imul(ks, SC.c1) + SC.c2) >>> 0;
+    ksTrace.push(ks % 256);
+    return ks % 256;
+  };
+  const wByteK = (b) => out.byte((b + ksByte()) % 256);
+  const wIntK = (n) => {
+    if (!Number.isSafeInteger(n) || n < 0) throw Error('VantLite: invalid image operand');
+    const tmp = [];
+    while (n >= 128) { tmp.push(n % 128 | 128); n = Math.floor(n / 128); }
+    tmp.push(n);
+    for (const b of tmp) wByteK(b);
+  };
+  for (const b of Buffer.from(layout ? 'VLR2' : 'VLR6')) wByteK(b);
+  wIntK(templates.length);
+  for (const t of templates) {
+    wIntK(Buffer.byteLength(t));
+    for (const b of Buffer.from(t)) wByteK(b);
+  }
+  wIntK(pool.length);
+  for (let pi = 0; pi < pool.length; pi++) {
+    const c = pool[pi];
+    // Clave de la entrada derivada de la master (nada de claves en el wire).
+    const seed = vlMix(masterKey, 77, pi, 13);
+    const pmul = 1 + 2 * (vlMix(seed, 3, pi, 5) % 524286);
+    const padd = vlMix(pmul, 9, masterKey, pi);
+    let pst = seed >>> 0;
+    const pByte = () => {
+      pst = (Math.imul(pst, pmul) + padd) >>> 0;
+      return pst % 256;
+    };
+    const wB = (b) => out.byte((b + pByte()) % 256);
+    const wV = (n) => {
+      const tmp = [];
+      while (n >= 128) { tmp.push(n % 128 | 128); n = Math.floor(n / 128); }
+      tmp.push(n);
+      for (const b of tmp) wB(b);
+    };
+    const pEnc = (buf) => { const o = Buffer.allocUnsafe(buf.length); for (let i = 0; i < buf.length; i++) o[i] = (buf[i] + pByte()) % 256; return o; };
+    if (c == null) wB(0);
     else if (typeof c === 'boolean') {
-      out.byte(c ? 2 : 1);
+      wB(c ? 2 : 1);
     } else if (typeof c === 'number') {
       // Numeric specialization: integral constants ride a zigzag varint
       // (pool tag 6) so the runtime decodes them with one integer read
@@ -113,17 +168,21 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null, str
         !Object.is(c, -0) &&
         Math.abs(c) <= 2147483647
       ) {
-        out.byte(6);
-        out.int(c >= 0 ? c * 2 : -c * 2 - 1);
+        wB(6);
+        wV(c >= 0 ? c * 2 : -c * 2 - 1);
       } else {
-        out.byte(3);
-        out.bytes(encBytes(Buffer.from(
+        wB(3);
+        const sb = Buffer.from(
           c === Infinity ? '1e999' : c === -Infinity ? '-1e999' : String(c),
-        )));
+        );
+        wV(sb.length);
+        for (const b of pEnc(sb)) out.byte(b);
       }
     } else {
-      out.byte(typeof c === 'bigint' ? 5 : 4);
-      out.bytes(encBytes(Buffer.isBuffer(c) ? c : Buffer.from(String(c))));
+      wB(typeof c === 'bigint' ? 5 : 4);
+      const sb = Buffer.isBuffer(c) ? c : Buffer.from(String(c));
+      wV(sb.length);
+      for (const b of pEnc(sb)) out.byte(b);
     }
   }
   // VLR5.1: cada proto es un bloque plano cifrado con una clave DERIVADA de
@@ -135,12 +194,35 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null, str
   // archivo no deja ningun directorio (clave -> bloque) en claro, reproducir
   // las claves exige descifrar bien el padre y conocer la schedule, build
   // por build. En reposo no queda ningun proto parseable.
-  const keyFor = (m, ph, id) => ({
-    z: (m * 48271 + ph * 69069 + id * 2654435761) % 4294967296,
-    mul: 1 + 2 * ((ph + id * 977 + m) % 524286),
-    add: (m + ph * 33 + id * 40503) % 4294967296,
-  });
+  // Schedule UNROLLED con constantes por build (idea 4): la master pasa por
+  // R rondas con constantes distintas (sin loop reconocible) y la clave de
+  // cada bloque mezcla master + hash del padre + hash del PROPIO bloque
+  // (idea 5: la integridad alimenta la clave, recuperarla exige descifrar
+  // bien el padre completo).
+  const keyFor = (m, ph, id, cs) => {
+    const z = vlMix(m, ph, id, cs);
+    const mul = 1 + 2 * (vlMix(z, id, ph, cs) % 524286);
+    const add = vlMix(mul, cs, m, ph);
+    return { z, mul, add };
+  };
+  // Orden barajado por build de los 4 campos de un record (derivado de la
+  // master: nada viaja en el wire). k = permutacion numero k de {1,2,3,4}.
+  const perm4 = (k) => {
+    const f = [1, 2, 3, 4];
+    const fac = [1, 1, 2, 6];
+    const out4 = [];
+    for (let i = 3; i >= 0; i--) {
+      const j = Math.floor(k / fac[i]) % (i + 1);
+      out4.push(f.splice(j, 1)[0]);
+    }
+    return out4; // out4[j] = posicion (1..4) del campo j+1
+  };
+  const FLD = ['cs', 'id', 'off', 'len'];
+  const recOrder4 = (m) => perm4(vlMix(m, 77, 3, 5) % 24);
+  // Fase por campo del record: derivada, sin estado compartido entre secciones.
+  const fieldPhase = (m, a, b, c) => vlMix(m, a, b, c);
   const blocks = [];
+  let blockOff = null;
   const idOf = new Map();
   const parentOf = new Map();
   let nid = 0;
@@ -153,7 +235,15 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null, str
   programs.forEach((pr) => assignIds(pr.proto));
   const byId = new Array(nid);
   idOf.forEach((id, p) => { byId[id] = p; });
-  function protoRec(p, out) {
+  // Campo de record a ANCHO FIJO (5 bytes, 32 bits): la longitud de un
+  // bloque no depende del valor de los offsets, asi se miden en la pasada 1
+  // y se escriben en la pasada 2 (sin circularidad).
+  const wF32 = (o, v) => {
+    v = v % 4294967296;
+    for (let i = 0; i < 4; i++) o.byte((Math.floor(v / Math.pow(2, 7 * i)) & 127) | 128);
+    o.byte(Math.floor(v / 268435456) & 15);
+  };
+  function protoRec(p, out, pid, offs, keyFixed) {
     out.int(p.nativeIndex || 0);
     out.int(p.params);
     out.byte(p.isVararg ? 1 : 0);
@@ -163,7 +253,7 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null, str
     // instruccion i es el opcode semantico rotado por la lane de su posicion,
     // asi que el dispatch en efecto cambia mientras el programa avanza y una
     // spec estatica sin las claves por build no decodifica nada.
-    const key = laneKey ? laneKey() : { seed: 0, step: 1 };
+    const key = keyFixed || (laneKey ? laneKey() : { seed: 0, step: 1 });
     out.int(key.seed);
     out.int(key.step);
     out.int(p.consts.length);
@@ -197,48 +287,94 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null, str
     }
     if (layout) out.bytes(code.finish());
     out.int(p.protos.length);
-    for (const child of p.protos) {
+    for (let ci = 0; ci < p.protos.length; ci++) {
+      const child = p.protos[ci];
       const B = blocks[idOf.get(child)];
-      out.int(B.hash);
-      out.int(idOf.get(child));
+      // Idea 2+3: el record del hijo ya no son dos varints planos. Cuatro
+      // campos {cs,id,off,len} (offset relativo a la region de bloques y
+      // longitud: NADA de tabla central de lens), orden barajado por build
+      // (derivado de la master, no viaja en el wire) y fase por campo.
+      const order = recOrder4(masterKey);
+      const cid = idOf.get(child);
+      const f = { cs: B.hash, id: cid, off: offs ? offs[cid] : 0, len: B.plain.length };
+      for (let j = 0; j < 4; j++) {
+        const fld = FLD[order[j] - 1];
+        wF32(out, (f[fld] + fieldPhase(masterKey, pid, order[j], ci + 1)) % 4294967296);
+      }
     }
   }
   // Los ids van en pre-orden (padre antes que hijos), asi que recorrerlos al
   // reves construye cada bloque con los de sus hijos ya resueltos.
+  // PASADA 1: medir (offsets en 0; ancho fijo => longitud exacta).
+  const laneKeys = new Array(nid);
   for (let i = nid - 1; i >= 0; i--) {
     const p = byId[i];
     const w = new Writer();
-    protoRec(p, w);
-    const plain = w.finish();
-    blocks[i] = { plain, hash: blockHash(plain) };
+    // La clave de lane se sortea UNA vez por proto y se reusa en la pasada 2:
+    // con lanes distintas los operandos enmascarados cambian de ancho varint
+    // y las longitudes medidas aqui ya no coinciden con las finales.
+    laneKeys[i] = laneKey ? laneKey() : { seed: 0, step: 1 };
+    protoRec(p, w, i, null, laneKeys[i]);
+    blocks[i] = { plain: w.finish(), hash: 0 };
+  }
+  // Offsets RELATIVOS al inicio de la region de bloques (los bloques van en
+  // orden de id; el runtime fija el inicio de la region tras leer los
+  // records de programa, ahi queda vlPos). Sin tabla de lens central.
+  blockOff = new Array(nid);
+  {
+    let acc = 0;
+    for (let i = 0; i < nid; i++) { blockOff[i] = acc; acc += blocks[i].plain.length; }
+  }
+  // PASADA 2: escribir con offsets reales; el hash va sobre el contenido
+  // final (los hashes solo aparecen en records de padres y de programas,
+  // construidos despues en este mismo orden).
+  for (let i = nid - 1; i >= 0; i--) {
+    const p = byId[i];
+    const w = new Writer();
+    protoRec(p, w, i, blockOff, laneKeys[i]);
+    blocks[i].plain = w.finish();
+    blocks[i].hash = blockHash(blocks[i].plain);
   }
   // Claves derivadas en segunda pasada: todas las claves dependen del hash
   // del padre, que ya esta computado aqui. La raiz usa ph=0.
   for (let i = 0; i < nid; i++) {
     const par = parentOf.get(i);
-    blocks[i].k = keyFor(masterKey, par === undefined ? 0 : blocks[par].hash, i);
+    blocks[i].k = keyFor(masterKey, par === undefined ? 0 : blocks[par].hash, i, blocks[i].hash);
   }
-  out.int(programs.length);
-  for (const p of programs) {
-    out.byte(p.requireSuccess ? 1 : 0);
+  const recWire = [];
+  wIntK(programs.length);
+  for (let pi = 0; pi < programs.length; pi++) {
+    const p = programs[pi];
     const B = blocks[idOf.get(p.proto)];
-    out.int(B.hash);
-    out.int(idOf.get(p.proto));
-  }
-  out.int(nid);
-  for (let i = 0; i < nid; i++) {
-    // Tamano de cada bloque en varint, cada byte codificado con la STRK.
-    let n = blocks[i].plain.length;
-    const vb = [];
-    while (n >= 128) { vb.push((n % 128) | 128); n = Math.floor(n / 128); }
-    vb.push(n);
-    for (const b of vb) out.byte((b + strKey) % 256);
+    recWire.push({ prog: pi });
+    // Idea 2: nada plano. El flag viaja desplazado por su fase y los 4
+    // campos del record en orden barajado con fase derivada de la master.
+    const ph0 = fieldPhase(masterKey, pi, 0, 91);
+    wByteK(((p.requireSuccess ? 1 : 0) + ph0) % 256);
+    const order = recOrder4(masterKey);
+    const fid = idOf.get(p.proto);
+    const f = { cs: B.hash, id: fid, off: blockOff[fid], len: B.plain.length };
+    recWire[pi] = { order: order.slice(), f: { ...f } };
+    for (let j = 0; j < 4; j++) {
+      const fld = FLD[order[j] - 1];
+      wF32(out, (f[fld] + fieldPhase(masterKey, pi, order[j], 91)) % 4294967296);
+    }
   }
   for (let i = 0; i < nid; i++) {
     const enc = encBlock(blocks[i].plain, blocks[i].k);
     for (const b of enc) out.byte(b);
   }
-  return { bytes: out.finish(), constants: pool.length };
+  const data = out.finish();
+  if (process.env.VL_PACK_DBG) {
+    writeFileSync('/tmp/vl_pack_dbg.json', JSON.stringify({
+      masterKey, SC, pool: pool.map((c) => (Buffer.isBuffer(c) ? '<buf>' : String(c))),
+      ks: ksTrace,
+      blocks: blocks.map((b) => b.plain.length), hashes: blocks.map((b) => b.hash), offs: blockOff, master: masterKey,
+      recs: recWire,
+      bytes: Buffer.from(data).toString('base64'),
+    }));
+  }
+  return { bytes: data, constants: pool.length };
 }
 
 // Bounded-window LZSS. Hash chains use a fixed ring, not one JS object per byte.

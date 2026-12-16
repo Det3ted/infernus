@@ -236,7 +236,7 @@ function luaInvSbox(cfg, name, sName) {
   // La tabla inversa llega como numeros por build (misma tecnica que las
   // strings): en el output no queda ninguna cadena larga del motor.
   const src = cfg.sboxEnc
-    ? `${sName}({${cfg.sboxEnc.join(',')}})`
+    ? `${sName}({${cfg.sboxEnc.map((v) => obfNum(cfg, v)).join(',')}})`
     : luaByteStr(cfg.sbox);
   return `
 local ${name}={}
@@ -244,6 +244,11 @@ do
   local t=${src}
   for i=1,256 do ${name}[string.byte(t,i)]=i-1 end
 end`;
+}
+
+/** Number as build-specific arithmetic expression when the cipher asks for it. */
+function obfNum(cfg, v) {
+  return cfg && cfg.obf ? cfg.obf(v) : String(v);
 }
 
 /** Generate a specialised, fast Lua decryptor function. */
@@ -275,15 +280,18 @@ function applyLocals(text, map) {
 }
 
 function luaDecryptFn(name, cfg, names) {
-  const keyTbl = cfg.key.map((v) => String(v)).join(',');
+  // Idea 13: TODO numero del descifrador viaja como expresion por build
+  // (K, estados y constantes del LCG): el output no guarda la clave como
+  // literales reconocibles.
+  const keyTbl = cfg.key.map((v) => obfNum(cfg, v)).join(',');
   // Only the low byte of the 32-bit LCG contributes to the keystream. Its
   // recurrence is identical modulo 256, so keep the existing wire format but
   // avoid large-number remainder operations for every decrypted byte.
   return `
 local function ${name}(S)
-  local st,prev=${cfg.seed % 256},${cfg.ch0}
+  local st,prev=${obfNum(cfg, cfg.seed % 256)},${obfNum(cfg, cfg.ch0)}
   local out,hh={},0
-  local P,A,d=${cfg.mul % 256},${((cfg.add % 256) + 256) % 256},${cfg.salt % 256}
+  local P,A,d=${obfNum(cfg, cfg.mul % 256)},${obfNum(cfg, ((cfg.add % 256) + 256) % 256)},${obfNum(cfg, cfg.salt % 256)}
   local K={${keyTbl}}
   local byte,inv,chr=string.byte,${names.INV},${names.CHR}
   for i=1,#S do
@@ -306,7 +314,7 @@ local ${names.CHR}={}
 for i=0,255 do ${names.CHR}[i]=string.char(i) end
 local ${names.AL}={}
 do
-  local a=${cfg.alphaEnc ? `${names.S}({${cfg.alphaEnc.join(',')}})` : splitStr(cfg.alpha, 2)}
+  local a=${cfg.alphaEnc ? `${names.S}({${cfg.alphaEnc.map((v) => obfNum(cfg, v)).join(',')}})` : splitStr(cfg.alpha, 2)}
   for i=1,#a do ${names.AL}[string.byte(a,i)]=i-1 end
 end
 local function ${names.B64}(s)
