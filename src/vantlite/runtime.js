@@ -102,6 +102,26 @@ local function vlRi()
     sh=sh*128
   end
 end
+-- VLR5.1: varints codificados con la STRK (tabla de lens) y schedule de
+-- claves derivadas en cadena. La master vlM llega del prelude (mezcla de la
+-- STRK por varargs y una constante por build); la clave de cada bloque =
+-- f(vlM, hash ya verificado del padre, id), la de las raices con ph=0.
+local function vlRiK()
+  local n,sh=0,1
+  while true do
+    local b=(vlRb()-vlKey)%256
+    n=n+(b%128)*sh
+    if b<128 then return n end
+    sh=sh*128
+  end
+end
+local function vlKeyFor(ph,bid)
+  local m=vlM
+  local kz=(m*48271+ph*69069+bid*2654435761)%4294967296
+  local km=1+2*((ph+bid*977+m)%524286)
+  local ka=(m+ph*33+bid*40503)%4294967296
+  return km,ka,kz
+end
 local function vlRs(n)
   local s=vlSub(vlImage,vlPos,vlPos+n-1)
   if #s~=n then error(vlMDam,0) end
@@ -163,12 +183,11 @@ local function vlProto()
   local npp=vlRi()
   p.laz={}
   for vlI=1,npp do
+    -- VLR5.1: el record del hijo solo lleva {checksum, id}; la clave se
+    -- deriva al usarse de la schedule (vlM, hash del padre, id).
     local cs=vlRi()
-    local km=vlRi()
-    local ka=vlRi()
-    local kz=vlRi()
     local bid=vlRi()
-    p.laz[vlI]={cs=cs,mul=km,add=ka,z=kz,id=bid}
+    p.laz[vlI]={cs=cs,id=bid}
   end
   return p
 end
@@ -180,7 +199,7 @@ end)
 local function vlIndex()
   local nb=vlRi()
   local lens={}
-  for vlI=1,nb do lens[vlI]=vlRi() end
+  for vlI=1,nb do lens[vlI]=vlRiK() end
   vlLens={}
   vlOffs={}
   local cur=vlPos
@@ -190,16 +209,17 @@ local function vlIndex()
     cur=cur+lens[vlI]
   end
 end
-local function vlLoadBlock(e)
+local function vlLoadBlock(e,ph)
   if e.p then return e.p end
   local pos=vlOffs[e.id]
   local len=vlLens[e.id]
   if not pos or not len then error(vlMDam,0) end
   local enc=vlSub(vlImage,pos,pos+len-1)
-  local st=e.z
+  local km,ka,kz=vlKeyFor(ph or 0,e.id)
+  local st=kz
   local d={}
   for vlI=1,len do
-    st=(st*e.mul+e.add)%4294967296
+    st=(st*km+ka)%4294967296
     d[vlI]=string.char((vlByte(enc,vlI)-st%256)%256)
   end
   d=table.concat(d)
@@ -215,6 +235,7 @@ local function vlLoadBlock(e)
   vlImage=d
   vlPos=1
   local p=vlProto()
+  p.h=h
   vlImage,vlPos=sv,sp
   e.p=p
   return p
@@ -323,7 +344,7 @@ ${br('CALL4', `local f=R[a]
       if f==nil then error(vlMErr,0) end
       if b==0 then f(R[a+1], R[a+2], R[a+3], R[a+4]) elseif b==1 then R[a]=f(R[a+1], R[a+2], R[a+3], R[a+4]) else local res=vlPack(f(R[a+1], R[a+2], R[a+3], R[a+4])) for i=1,b do R[a+i-1]=res[i] end end
       pc=pc+1`)}
-${br('CLOSURE', `local Q=vlLoadBlock(P.laz[b])
+${br('CLOSURE', `local Q=vlLoadBlock(P.laz[b],P.h)
       local uv={}
       for i=1,#Q.uvs do
         local enc=Q.uvs[i]
@@ -394,14 +415,11 @@ local function vlBuild()
   for vlI=1,nprog do
     vlRb()
     local cs=vlRi()
-    local km=vlRi()
-    local ka=vlRi()
-    local kz=vlRi()
     local bid=vlRi()
-    last={cs=cs,mul=km,add=ka,z=kz,id=bid}
+    last={cs=cs,id=bid}
   end
   vlIndex()
-  vlRoot=vlLoadBlock(last)
+  vlRoot=vlLoadBlock(last,0)
 end
 vlBuild()
 if vlRoot.nat>0 and vlNative[vlRoot.nat] then return vlNative[vlRoot.nat] end

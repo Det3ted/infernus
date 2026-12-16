@@ -58,7 +58,7 @@ function constantKey(c) {
         ? 's:' + Buffer.from(c).toString('hex')
         : typeof c + ':' + String(c);
 }
-function encode(programs, templates, opcodes, layout = null, laneKey = null, strKey = 0, blockKey = null) {
+function encode(programs, templates, opcodes, layout = null, laneKey = null, strKey = 0, masterKey = 0) {
   const out = new Writer(),
     pool = [],
     indices = new Map();
@@ -126,17 +126,29 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null, str
       out.bytes(encBytes(Buffer.isBuffer(c) ? c : Buffer.from(String(c))));
     }
   }
-  // VLR5: cada proto es un bloque plano con clave propia (hash rolling +
-  // LCG de 32 bits). Los records solo llevan descriptores de sus hijos
-  // (hash, clave, id) y los bytes cifrados de todos los bloques van juntos
-  // al final de la imagen: cualquier profundidad se descifra con una sola
-  // pasada de keystream y en reposo no queda ningun proto parseable.
+  // VLR5.1: cada proto es un bloque plano cifrado con una clave DERIVADA de
+  // una schedule en cadena, no guardada en la imagen. La master vlM = mezcla
+  // de la clave STRK del build y una constante por build (viaja dentro de las
+  // piezas del runtime); la clave de cada bloque = f(vlM, hash YA VERIFICADO
+  // del padre, id), la de las raices usa ph=0. Los records solo llevan
+  // {checksum, id} y la tabla de lens viaja codificada con la STRK: el
+  // archivo no deja ningun directorio (clave -> bloque) en claro, reproducir
+  // las claves exige descifrar bien el padre y conocer la schedule, build
+  // por build. En reposo no queda ningun proto parseable.
+  const keyFor = (m, ph, id) => ({
+    z: (m * 48271 + ph * 69069 + id * 2654435761) % 4294967296,
+    mul: 1 + 2 * ((ph + id * 977 + m) % 524286),
+    add: (m + ph * 33 + id * 40503) % 4294967296,
+  });
   const blocks = [];
   const idOf = new Map();
+  const parentOf = new Map();
   let nid = 0;
-  const assignIds = (p) => {
-    idOf.set(p, nid++);
-    p.protos.forEach(assignIds);
+  const assignIds = (p, par) => {
+    const id = nid++;
+    idOf.set(p, id);
+    if (par !== undefined) parentOf.set(id, par);
+    p.protos.forEach((c) => assignIds(c, id));
   };
   programs.forEach((pr) => assignIds(pr.proto));
   const byId = new Array(nid);
@@ -184,9 +196,6 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null, str
     for (const child of p.protos) {
       const B = blocks[idOf.get(child)];
       out.int(B.hash);
-      out.int(B.k.mul);
-      out.int(B.k.add);
-      out.int(B.k.z);
       out.int(idOf.get(child));
     }
   }
@@ -197,24 +206,30 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null, str
     const w = new Writer();
     protoRec(p, w);
     const plain = w.finish();
-    blocks[i] = {
-      plain,
-      hash: blockHash(plain),
-      k: blockKey ? blockKey() : { mul: 1, add: 0, z: 0 },
-    };
+    blocks[i] = { plain, hash: blockHash(plain) };
+  }
+  // Claves derivadas en segunda pasada: todas las claves dependen del hash
+  // del padre, que ya esta computado aqui. La raiz usa ph=0.
+  for (let i = 0; i < nid; i++) {
+    const par = parentOf.get(i);
+    blocks[i].k = keyFor(masterKey, par === undefined ? 0 : blocks[par].hash, i);
   }
   out.int(programs.length);
   for (const p of programs) {
     out.byte(p.requireSuccess ? 1 : 0);
     const B = blocks[idOf.get(p.proto)];
     out.int(B.hash);
-    out.int(B.k.mul);
-    out.int(B.k.add);
-    out.int(B.k.z);
     out.int(idOf.get(p.proto));
   }
   out.int(nid);
-  for (let i = 0; i < nid; i++) out.int(blocks[i].plain.length);
+  for (let i = 0; i < nid; i++) {
+    // Tamano de cada bloque en varint, cada byte codificado con la STRK.
+    let n = blocks[i].plain.length;
+    const vb = [];
+    while (n >= 128) { vb.push((n % 128) | 128); n = Math.floor(n / 128); }
+    vb.push(n);
+    for (const b of vb) out.byte((b + strKey) % 256);
+  }
   for (let i = 0; i < nid; i++) {
     const enc = encBlock(blocks[i].plain, blocks[i].k);
     for (const b of enc) out.byte(b);

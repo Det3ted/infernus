@@ -39,6 +39,9 @@ export function build(source, opts = {}) {
   let strAcc = 0;
   for (const k in opcodes) strAcc = (strAcc + opcodes[k] * 31) % 65536;
   const STRK = strAcc % 255;
+  const M0 = cipher.u32(rng);
+  const masterM = (STRK * 2654435761 + M0) % 4294967296;
+
   // Suma modular en vez de XOR: sin operadores bit a bit, corre igual en
   // cualquier Lua 5.1/Luau.
   const encStr = (s) => Array.from(Buffer.from(s, 'utf8'), (b) => (b + STRK) % 256);
@@ -63,13 +66,10 @@ export function build(source, opts = {}) {
     // STRK llega al encoder: magic, templates y strings del pool viajan
     // codificados en la imagen (un dump no ve nada legible).
     STRK,
-    // Clave de cifrado por bloque (VLR5): cada frame de proto, raiz incluida,
-    // viaja con su propio LCG (mul, add, seed) derivado del rng del build.
-    () => ({
-      mul: 1 + 2 * (cipher.u32(rng) % 524287),
-      add: (cipher.u32(rng) | 1) >>> 0,
-      z: cipher.u32(rng),
-    }),
+    // Master de la schedule (VLR5.1): vlM = mezcla de la STRK con una
+    // constante por build; las claves de bloque se DERIVAN de vlM + hash del
+    // padre + id, nada viaja guardado en la imagen.
+    masterM,
   );
   const originalBytes = image.bytes.length;
   const zipped = compress(image.bytes);
@@ -91,7 +91,10 @@ export function build(source, opts = {}) {
   // autocontenido, recibe vlKey, vlS y vlChars como varargs y devuelve el
   // executor. En el output no queda ni un bloque legible del motor: solo el
   // payload cifrado, tablas numericas y el loader.
-  const chunk = 'local vlKey,vlS,vlChars=...\n' + runtime(opcodes, natives, strs, rng) + '\nreturn vlCreate';
+  // La master de la schedule viaja como formula en el prelude del chunk:
+  // (vlKey*2654435761 + M0) % 2^32, con M0 constante por build. Igual que en
+  // el packer, mezcla la clave STRK que llega por varargs.
+  const chunk = 'local vlKey,vlS,vlChars=...\nlocal vlM=(vlKey*2654435761+' + M0 + ')%4294967296\n' + runtime(opcodes, natives, strs, rng) + '\nreturn vlCreate';
   // Tablas POSICIONALES (vlT[1]=indice, vlT[2]=clave, vlT[3]=bytes): los
   // campos nombrados serian renombrados por el pase lexico y la lookup desde
   // las tablas inyectadas daria nil. Los indices numericos sobreviven intactos.
