@@ -67,7 +67,12 @@ export function build(source, opts = {}) {
   const cfg = cipher.makeCipher(rng);
   const hash = cipher.rollingHash(payload);
   const b64 = cipher.b64encode(cipher.encrypt(payload, cfg), cfg.alpha);
-  const N = { CHR: 'vlChars', AL: 'vlAlphabet', B64: 'vlBase64', INV: 'vlInverse', DEC: 'vlDecrypt' };
+  const N = { CHR: 'vlChars', AL: 'vlAlphabet', B64: 'vlBase64', INV: 'vlInverse', DEC: 'vlDecrypt', S: 'vlS' };
+  // Tablas del decodificador (sbox inverso y alfabeto b64) tambien codificadas
+  // por build con la misma suma modular: en el output no queda ninguna cadena
+  // larga mas que el propio payload cifrado.
+  cfg.alphaEnc = encStr(cfg.alpha);
+  cfg.sboxEnc = Array.from(cfg.sbox, (b) => (b + STRK) % 256);
   const decoder = cipher
     .luaTables(cfg, N)
     .replace(/\{1,2,4,8,16,32,64,128\}\[/g, '({1,2,4,8,16,32,64,128})[');
@@ -75,7 +80,7 @@ export function build(source, opts = {}) {
 local vlKey=${STRK}
 local function vlS(t)local s={}for i=1,#t do s[i]=string.char((t[i]-vlKey)%256)end return table.concat(s)end
 ${decoder}
-${cipher.luaInvSbox(cfg, N.INV)}
+${cipher.luaInvSbox(cfg, N.INV, N.S)}
 ${cipher.luaDecryptFn(N.DEC, cfg, N)}
 local vlImage,vlHash=vlDecrypt(vlBase64(${cipher.luaStr(b64)}))
 if vlHash~=${hash} then error(vlS({${strs.integrity.join(',')}}),0) end

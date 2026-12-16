@@ -43,6 +43,22 @@ try {
   check('anti-leak: sin strings legibles del motor en el output', found.length === 0 && JSON.stringify(found));
   const idLeaks = b.lua.match(/\bvl[A-Z][A-Za-z0-9]*/g) || [];
   check('anti-leak ids: rename lexico completo (ningun vl*)', idLeaks.length === 0 && JSON.stringify(idLeaks));
+  // Escaneo real de literales: un regex apareja la comilla de cierre de un
+  // string corto con la de apertura del siguiente. Scanner por pares.
+  const luaLits = (() => {
+    const out = [];
+    let cur = null;
+    for (let i = 0; i < b.lua.length; i++) {
+      const c = b.lua[i];
+      if (cur === null) { if (c === '"') cur = { at: i, len: 0 }; continue; }
+      if (c === '\\') { i++; cur.len++; continue; }
+      if (c === '"') { out.push(cur); cur = null; continue; }
+      cur.len++;
+    }
+    return out;
+  })();
+  const longLits = luaLits.filter((l) => l.len >= 17);
+  check('anti-leak: ninguna cadena larga en el output salvo el payload', longLits.length === 1 && JSON.stringify(longLits.map((l) => l.len)));
   const ids2 = (build(SRC, { engine: 'vantlite', seed: 4242 }).lua.match(/_[0-9a-f]{6}\b/g) || []).filter((v, i, a) => a.indexOf(v) === i);
   const idsB = (b.lua.match(/_[0-9a-f]{6}\b/g) || []).filter((v, i, a) => a.indexOf(v) === i);
   check('rename por build: nombres distintos por semilla', idsB.length > 5 && idsB.join() !== ids2.join());

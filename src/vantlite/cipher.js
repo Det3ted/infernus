@@ -232,11 +232,16 @@ function splitStr(lit, parts) {
 }
 
 /** Per-cipher inverse S-box table (each cipher has its own S-box). */
-function luaInvSbox(cfg, name) {
+function luaInvSbox(cfg, name, sName) {
+  // La tabla inversa llega como numeros por build (misma tecnica que las
+  // strings): en el output no queda ninguna cadena larga del motor.
+  const src = cfg.sboxEnc
+    ? `${sName}({${cfg.sboxEnc.join(',')}})`
+    : luaByteStr(cfg.sbox);
   return `
 local ${name}={}
 do
-  local t=${luaByteStr(cfg.sbox)}
+  local t=${src}
   for i=1,256 do ${name}[string.byte(t,i)]=i-1 end
 end`;
 }
@@ -301,7 +306,7 @@ local ${names.CHR}={}
 for i=0,255 do ${names.CHR}[i]=string.char(i) end
 local ${names.AL}={}
 do
-  local a=${splitStr(cfg.alpha, 2)}
+  local a=${cfg.alphaEnc ? `${names.S}({${cfg.alphaEnc.join(',')}})` : splitStr(cfg.alpha, 2)}
   for i=1,#a do ${names.AL}[string.byte(a,i)]=i-1 end
 end
 local function ${names.B64}(s)
