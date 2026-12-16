@@ -58,10 +58,16 @@ function constantKey(c) {
         ? 's:' + Buffer.from(c).toString('hex')
         : typeof c + ':' + String(c);
 }
-function encode(programs, templates, opcodes, layout = null, laneKey = null) {
+function encode(programs, templates, opcodes, layout = null, laneKey = null, strKey = 0) {
   const out = new Writer(),
     pool = [],
     indices = new Map();
+  // Codifica bytes con STRK (misma suma modular que las strings del motor).
+  const encBytes = (buf) => {
+    const o = Buffer.allocUnsafe(buf.length);
+    for (let i = 0; i < buf.length; i++) o[i] = (buf[i] + strKey) % 256;
+    return o;
+  };
   function intern(c) {
     const key = constantKey(c);
     if (!indices.has(key)) {
@@ -75,9 +81,11 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null) {
     p.protos.forEach(gather);
   }
   programs.forEach((p) => gather(p.proto));
-  for (const b of Buffer.from(layout ? 'VLR2' : 'VLR4')) out.byte(b);
+  // El magic viaja codificado con STRK: un dump de la imagen no ve el
+  // formato del motor en claro.
+  for (const b of Buffer.from(layout ? 'VLR2' : 'VLR4')) out.byte((b + strKey) % 256);
   out.int(templates.length);
-  for (const t of templates) out.bytes(Buffer.from(t));
+  for (const t of templates) out.bytes(encBytes(Buffer.from(t)));
   out.int(pool.length);
   for (const c of pool) {
     if (c == null) out.byte(0);
@@ -96,15 +104,13 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null) {
         out.int(c >= 0 ? c * 2 : -c * 2 - 1);
       } else {
         out.byte(3);
-        out.bytes(
-          Buffer.from(
-            c === Infinity ? '1e999' : c === -Infinity ? '-1e999' : String(c),
-          ),
-        );
+        out.bytes(encBytes(Buffer.from(
+          c === Infinity ? '1e999' : c === -Infinity ? '-1e999' : String(c),
+        )));
       }
     } else {
       out.byte(typeof c === 'bigint' ? 5 : 4);
-      out.bytes(Buffer.isBuffer(c) ? c : Buffer.from(String(c)));
+      out.bytes(encBytes(Buffer.isBuffer(c) ? c : Buffer.from(String(c))));
     }
   }
   function proto(p, out) {

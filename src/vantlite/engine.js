@@ -59,6 +59,9 @@ export function build(source, opts = {}) {
     // Lane keys por proto, consumidas en el mismo orden en que el encoder
     // recorre los protos; quedan dentro de la imagen cifrada.
     () => ({ seed: cipher.u32(rng) % 127, step: 1 + (cipher.u32(rng) % 126) }),
+    // STRK llega al encoder: magic, templates y strings del pool viajan
+    // codificados en la imagen (un dump no ve nada legible).
+    STRK,
   );
   const originalBytes = image.bytes.length;
   const zipped = compress(image.bytes);

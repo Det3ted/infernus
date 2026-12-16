@@ -78,6 +78,11 @@ local vlMBlok=vlS(${tbl(strs.blok)})
 local vlHookName=vlS(${tbl(strs.hook)})
 local vlMagicOk=vlS(${tbl(strs.magic)})
 local vlByte,vlSub,vlFloor=string.byte,string.sub,math.floor
+local function vlUS(vlS)
+  local vlT={}
+  for vlI=1,#vlS do vlT[vlI]=vlChars[(vlByte(vlS,vlI)-vlKey)%256] end
+  return table.concat(vlT)
+end
 local vlPack=table.pack or function(...) return {n=select('#',...),...} end
 local vlUnpack=table.unpack or unpack
 local vlPos=1
@@ -102,7 +107,7 @@ local function vlRs(n)
   vlPos=vlPos+n
   return s
 end
-local vlMagic=vlRs(4)
+local vlMagic=vlUS(vlRs(4))
 if vlMagic~=vlMagicOk then error(vlMDam,0) end
 local vlTemplates=vlRi()
 for vlI=1,vlTemplates do vlRs(vlRi()) end
@@ -113,11 +118,22 @@ for vlI=1,vlNP do
   if t==0 then vlPool[vlI]=nil
   elseif t==1 then vlPool[vlI]=false
   elseif t==2 then vlPool[vlI]=true
-  elseif t==3 then vlPool[vlI]=tonumber(vlRs(vlRi()))
+  elseif t==3 then vlPool[vlI]=tonumber(vlUS(vlRs(vlRi())))
   elseif t==6 then local v=vlRi() vlPool[vlI]=(v%2==0) and v/2 or -(v+1)/2
-  else vlPool[vlI]=vlRs(vlRi()) end
+  else vlPool[vlI]={vlRs(vlRi())} end
 end
 local vlAR={${ar}}
+-- Las strings del pool viajan codificadas (STRK) y se materializan solo
+-- cuando el proto que las usa se decodifica: un dump del stream descifrado
+-- no muestra ninguna string legible del programa.
+local function vlPoolVal(vlI)
+  local vlV=vlPool[vlI]
+  if type(vlV)=="table" then
+    vlV=vlUS(vlV[1])
+    vlPool[vlI]=vlV
+  end
+  return vlV
+end
 local function vlProto()
   local p={}
   p.nat=vlRi()
@@ -128,7 +144,7 @@ local function vlProto()
   p.lstep=vlRi()
   local nc=vlRi()
   p.consts={}
-  for vlI=1,nc do p.consts[vlI]=vlPool[vlRi()] end
+  for vlI=1,nc do p.consts[vlI]=vlPoolVal(vlRi()) end
   local nu=vlRi()
   p.uvs={}
   for vlI=1,nu do p.uvs[vlI]=vlRi() end
