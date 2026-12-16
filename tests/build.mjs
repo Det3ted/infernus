@@ -33,6 +33,10 @@ try {
   check('vantlite: determinista por semilla', b.lua === b2.lua);
   const b3 = build(SRC, { engine: 'vantlite', seed: 4242 });
   check('vantlite: dispatch por build', b.lua !== b3.lua);
+  const leaks = ['Hyperium', 'Infernus', 'VantLite', 'imagen daniada', 'error de ejecucion',
+    'bloque alterado', 'REPORT', 'VLR4', 'Damaged image', 'integrity'];
+  const found = leaks.filter((w) => b.lua.includes(w));
+  check('anti-leak: sin strings legibles del motor en el output', found.length === 0 && JSON.stringify(found));
 
   const LUAU = '/workspace/tools/luau/luau';
   if (fs.existsSync(LUAU)) {

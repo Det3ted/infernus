@@ -265,24 +265,24 @@ const inflateLua = String.raw`local function vlInflate(vlInput,vlExpected,vlChar
   local vlOut,vlN,vlAt,vlLen={},0,1,#vlInput
   while vlAt<=vlLen do
     local vlFlags=vlByte(vlInput,vlAt) vlAt=vlAt+1
-    if vlAt>vlLen then error("[VantLite] Damaged image",0) end
+    if vlAt>vlLen then error(__VLDAM__,0) end
     for vlIndex=1,8 do
       if vlAt>vlLen then break end
       if vlFlags%2==1 then
         local vlHi,vlLo=vlByte(vlInput,vlAt,vlAt+1) vlAt=vlAt+2
-        if not vlLo then error("[VantLite] Damaged image",0) end
+        if not vlLo then error(__VLDAM__,0) end
         local vlWord=vlHi*256+vlLo
         local vlDistance,vlLength=vlFloor(vlWord/16)+1,vlWord%16+3
-        if vlDistance>vlN or vlN+vlLength>vlExpected then error("[VantLite] Damaged image",0) end
+        if vlDistance>vlN or vlN+vlLength>vlExpected then error(__VLDAM__,0) end
         for vlJ=1,vlLength do vlN=vlN+1 vlOut[vlN]=vlOut[vlN-vlDistance] end
       else
-        vlN=vlN+1 if vlN>vlExpected then error("[VantLite] Damaged image",0) end
+        vlN=vlN+1 if vlN>vlExpected then error(__VLDAM__,0) end
         vlOut[vlN]=vlChars[vlByte(vlInput,vlAt)] vlAt=vlAt+1
       end
       vlFlags=vlFloor(vlFlags/2)
     end
   end
-  if vlN~=vlExpected then error("[VantLite] Damaged image",0) end
+  if vlN~=vlExpected then error(__VLDAM__,0) end
   return table.concat(vlOut)
 end`;
 

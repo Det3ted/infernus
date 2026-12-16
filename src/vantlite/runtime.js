@@ -17,20 +17,27 @@ const ARITY = {
   ITER: 4,
 };
 
-export function runtime(opcodes, natives = []) {
+export function runtime(opcodes, natives = [], strs = null) {
+  if (!strs) throw new Error('VantLite: runtime strings required (anti-leak)');
   const ar = Object.entries(opcodes)
     .map(([name, op]) => `[${op}]=${ARITY[name]}`)
     .join(',');
   const br = (name, body) => `elseif o==${opcodes[name]} then ${body}`;
+  const tbl = (a) => '{' + a.join(',') + '}';
   return String.raw`local function vlCreate(vlImage,vlEnv)
 local vlNative={${natives.map((s, i) => '[' + (i + 1) + ']=' + s).join(',')}}
+local vlMDam=vlS(${tbl(strs.dam)})
+local vlMErr=vlS(${tbl(strs.err)})
+local vlMBlok=vlS(${tbl(strs.blok)})
+local vlHookName=vlS(${tbl(strs.hook)})
+local vlMagicOk=vlS(${tbl(strs.magic)})
 local vlByte,vlSub,vlFloor=string.byte,string.sub,math.floor
 local vlPack=table.pack or function(...) return {n=select('#',...),...} end
 local vlUnpack=table.unpack or unpack
 local vlPos=1
 local function vlRb()
   local b=vlByte(vlImage,vlPos)
-  if not b then error("[Hyperium] imagen daniada",0) end
+  if not b then error(vlMDam,0) end
   vlPos=vlPos+1
   return b
 end
@@ -45,12 +52,12 @@ local function vlRi()
 end
 local function vlRs(n)
   local s=vlSub(vlImage,vlPos,vlPos+n-1)
-  if #s~=n then error("[Hyperium] imagen daniada",0) end
+  if #s~=n then error(vlMDam,0) end
   vlPos=vlPos+n
   return s
 end
 local vlMagic=vlRs(4)
-if vlMagic~="VLR4" then error("[Hyperium] imagen daniada",0) end
+if vlMagic~=vlMagicOk then error(vlMDam,0) end
 local vlTemplates=vlRi()
 for vlI=1,vlTemplates do vlRs(vlRi()) end
 local vlPool={}
@@ -85,7 +92,7 @@ local function vlProto()
     local wire=vlRi()
     local o=(wire-1-(p.lseed+vlI*p.lstep)%127)%127+1
     local na=vlAR[o]
-    if not na then error("[Hyperium] imagen daniada",0) end
+    if not na then error(vlMDam,0) end
     local rec={wire}
     for vlJ=2,na+1 do rec[vlJ]=vlRi() end
     p.code[vlI]=rec
@@ -95,7 +102,7 @@ local function vlProto()
   for vlI=1,npp do
     local cs=vlRi()
     local cl=vlRi()
-    if vlPos+cl>#vlImage+1 then error("[Hyperium] imagen daniada",0) end
+    if vlPos+cl>#vlImage+1 then error(vlMDam,0) end
     p.laz[vlI]={pos=vlPos,len=cl,cs=cs}
     vlPos=vlPos+cl
   end
@@ -104,7 +111,7 @@ end
 local vlHook
 pcall(function()
   local e=(type(getfenv)=="function" and getfenv(1)) or _ENV or _G
-  if type(e)=="table" then vlHook=rawget(e,"__INFERNUS_DUMP_REPORT__") end
+  if type(e)=="table" then vlHook=rawget(e,vlHookName) end
 end)
 local function vlBlockHash(vlFrom,vlTo)
   local h=0
@@ -118,7 +125,7 @@ local function vlEnsure(P,i)
   -- en memoria, muere aqui, no al cargar. Reportar primero, corte despues.
   if vlBlockHash(e.pos,e.pos+e.len-1)~=e.cs then
     if type(vlHook)=="function" then pcall(vlHook,"vlblock") end
-    error("[Infernus] bloque alterado",0)
+    error(vlMBlok,0)
   end
   local sv=vlPos
   vlPos=e.pos
@@ -187,7 +194,7 @@ ${br('JUMP', 'pc=a')}
 ${br('FALSE', 'if R[a] then pc=pc+1 else pc=b end')}
 ${br('TRUE', 'if R[a] then pc=b else pc=pc+1 end')}
 ${br('CALL', `local f=R[a]
-      if f==nil then error("[Hyperium] error de ejecucion",0) end
+      if f==nil then error(vlMErr,0) end
       if c==255 then
         local res=vlPack(f(vlUnpack(R,a+1,a+b)))
         local m=res.n
@@ -201,7 +208,7 @@ ${br('CALL', `local f=R[a]
       end
       pc=pc+1`)}
 ${br('CALLOPEN', `local f=R[a]
-      if f==nil then error("[Hyperium] error de ejecucion",0) end
+      if f==nil then error(vlMErr,0) end
       if c==255 then
         local res=vlPack(f(vlUnpack(R,a+1,top)))
         local m=res.n
@@ -215,23 +222,23 @@ ${br('CALLOPEN', `local f=R[a]
       end
       pc=pc+1`)}
 ${br('CALL0', `local f=R[a]
-      if f==nil then error("[Hyperium] error de ejecucion",0) end
+      if f==nil then error(vlMErr,0) end
       if b==0 then f() elseif b==1 then R[a]=f() else local res=vlPack(f()) for i=1,b do R[a+i-1]=res[i] end end
       pc=pc+1`)}
 ${br('CALL1', `local f=R[a]
-      if f==nil then error("[Hyperium] error de ejecucion",0) end
+      if f==nil then error(vlMErr,0) end
       if b==0 then f(R[a+1]) elseif b==1 then R[a]=f(R[a+1]) else local res=vlPack(f(R[a+1])) for i=1,b do R[a+i-1]=res[i] end end
       pc=pc+1`)}
 ${br('CALL2', `local f=R[a]
-      if f==nil then error("[Hyperium] error de ejecucion",0) end
+      if f==nil then error(vlMErr,0) end
       if b==0 then f(R[a+1], R[a+2]) elseif b==1 then R[a]=f(R[a+1], R[a+2]) else local res=vlPack(f(R[a+1], R[a+2])) for i=1,b do R[a+i-1]=res[i] end end
       pc=pc+1`)}
 ${br('CALL3', `local f=R[a]
-      if f==nil then error("[Hyperium] error de ejecucion",0) end
+      if f==nil then error(vlMErr,0) end
       if b==0 then f(R[a+1], R[a+2], R[a+3]) elseif b==1 then R[a]=f(R[a+1], R[a+2], R[a+3]) else local res=vlPack(f(R[a+1], R[a+2], R[a+3])) for i=1,b do R[a+i-1]=res[i] end end
       pc=pc+1`)}
 ${br('CALL4', `local f=R[a]
-      if f==nil then error("[Hyperium] error de ejecucion",0) end
+      if f==nil then error(vlMErr,0) end
       if b==0 then f(R[a+1], R[a+2], R[a+3], R[a+4]) elseif b==1 then R[a]=f(R[a+1], R[a+2], R[a+3], R[a+4]) else local res=vlPack(f(R[a+1], R[a+2], R[a+3], R[a+4])) for i=1,b do R[a+i-1]=res[i] end end
       pc=pc+1`)}
 ${br('CLOSURE', `local Q=vlEnsure(P,b)
@@ -251,7 +258,7 @@ ${br('VARARG', `if b==0 then
       end
       pc=pc+1`)}
 ${br('FOR', `local stp=R[c+2]
-      if stp==0 then error("[Hyperium] error de ejecucion",0) end
+      if stp==0 then error(vlMErr,0) end
       R[a+1]=R[c] R[a+2]=R[c+1] R[a+3]=stp
       local v=R[c]
       if d==1 then R[a]={v=v} else R[a]=v end
@@ -266,7 +273,7 @@ ${br('NEXTFOR', `local idx=R[a+1]+R[a+3]
       else pc=pc+1 end`)}
 ${br('ITERPREP', 'pc=pc+1')}
 ${br('ITER', `local f=R[a]
-      if f==nil then error("[Hyperium] error de ejecucion",0) end
+      if f==nil then error(vlMErr,0) end
       local res=vlPack(f(R[a+1],R[a+2]))
       if res[1]==nil then pc=pc+1
       else
@@ -290,13 +297,13 @@ ${br('TAIL0', 'return R[a]()')}
 ${br('TAIL1', 'return R[a](R[a+1])')}
 ${br('TAIL2', 'return R[a](R[a+1],R[a+2])')}
 ${br('TAIL', `local f=R[a]
-      if f==nil then error("[Hyperium] error de ejecucion",0) end
+      if f==nil then error(vlMErr,0) end
       return f(vlUnpack(R,a+1,a+b))`)}
 ${br('TAILOPEN', `local f=R[a]
-      if f==nil then error("[Hyperium] error de ejecucion",0) end
+      if f==nil then error(vlMErr,0) end
       return f(vlUnpack(R,a+1,top))`)}
     else
-      error("[Hyperium] error de ejecucion",0)
+      error(vlMErr,0)
     end
   end
   end

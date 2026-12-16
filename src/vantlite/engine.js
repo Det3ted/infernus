@@ -34,6 +34,23 @@ export function build(source, opts = {}) {
   const rng = cipher.makeRng(opts.seedHex ? Buffer.from(opts.seedHex, 'hex') : null);
   const values = cipher.shuffled(Array.from({ length: 127 }, (_, i) => i + 1), rng);
   const opcodes = Object.fromEntries(Object.keys(ARITY).map((op, i) => [op, values[i]]));
+  // Strings del runtime codificadas por build (XOR con clave derivada del mapa
+  // de opcodes): el output no contiene ningun string legible del motor.
+  let strAcc = 0;
+  for (const k in opcodes) strAcc = (strAcc + opcodes[k] * 31) % 65536;
+  const STRK = strAcc % 255;
+  // Suma modular en vez de XOR: sin operadores bit a bit, corre igual en
+  // cualquier Lua 5.1/Luau.
+  const encStr = (s) => Array.from(Buffer.from(s, 'utf8'), (b) => (b + STRK) % 256);
+  const strs = {
+    dam: encStr('[Hyperium] imagen daniada'),
+    err: encStr('[Hyperium] error de ejecucion'),
+    blok: encStr('[Infernus] bloque alterado'),
+    hook: encStr('__INFERNUS_DUMP_REPORT__'),
+    magic: encStr('VLR4'),
+    integrity: encStr('[Hyperium] Image integrity check failed'),
+    lz: encStr('[VantLite] Damaged image'),
+  };
   const image = encode(
     [{ requireSuccess: false, proto: reg }],
     [],
@@ -55,17 +72,19 @@ export function build(source, opts = {}) {
     .luaTables(cfg, N)
     .replace(/\{1,2,4,8,16,32,64,128\}\[/g, '({1,2,4,8,16,32,64,128})[');
   const wrapped = `(function(...)
+local vlKey=${STRK}
+local function vlS(t)local s={}for i=1,#t do s[i]=string.char((t[i]-vlKey)%256)end return table.concat(s)end
 ${decoder}
 ${cipher.luaInvSbox(cfg, N.INV)}
 ${cipher.luaDecryptFn(N.DEC, cfg, N)}
 local vlImage,vlHash=vlDecrypt(vlBase64(${cipher.luaStr(b64)}))
-if vlHash~=${hash} then error("[Hyperium] Image integrity check failed",0) end
-${compressed ? inflateLua + '\nvlImage=vlInflate(vlImage,' + originalBytes + ',vlChars)' : ''}
+if vlHash~=${hash} then error(vlS({${strs.integrity.join(',')}}),0) end
+${compressed ? inflateLua.split('__VLDAM__').join('vlS({' + strs.lz.join(',') + '})') + '\nvlImage=vlInflate(vlImage,' + originalBytes + ',vlChars)' : ''}
 local vlEnvironment
 pcall(function() if type(getfenv)=="function" then vlEnvironment=getfenv(1) end end)
 if type(vlEnvironment)~="table" then pcall(function() vlEnvironment=_ENV end) end
 if type(vlEnvironment)~="table" then vlEnvironment=_G end
-${renameOutsideStrings(runtime(opcodes, natives), {})}
+${renameOutsideStrings(runtime(opcodes, natives, strs), {})}
 local vlExecute=vlCreate(vlImage,vlEnvironment)
 vlImage=nil
 return vlExecute(...)
