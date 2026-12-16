@@ -131,6 +131,18 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null, str
     for (const b of tmp) wByteK(b);
   };
   for (const b of Buffer.from(layout ? 'VLR2' : 'VLR6')) wByteK(b);
+  // Junk load-bearing (idea 9): 8 bytes de relleno tras la magia, con el
+  // mismo keystream del contenedor (nada plano). Sus valores alimentan el
+  // hash que entra en la clave de CADA entrada del pool: podar la lectura
+  // o los bytes rompe el descifrado entero, copiarlos exige entenderlo.
+  const junk = [];
+  for (let ji = 0; ji < 8; ji++) {
+    const v = vlMix(masterKey, 909, ji, 3) % 256;
+    junk.push(v);
+    wByteK(v);
+  }
+  let junkH = 0;
+  for (const b of junk) junkH = (junkH * 33 + b) % 4294967296;
   wIntK(templates.length);
   for (const t of templates) {
     wIntK(Buffer.byteLength(t));
@@ -140,7 +152,7 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null, str
   for (let pi = 0; pi < pool.length; pi++) {
     const c = pool[pi];
     // Clave de la entrada derivada de la master (nada de claves en el wire).
-    const seed = vlMix(masterKey, 77, pi, 13);
+    const seed = vlMix(vlMix(masterKey, 77, pi, 13), junkH, pi, 17);
     const pmul = 1 + 2 * (vlMix(seed, 3, pi, 5) % 524286);
     const padd = vlMix(pmul, 9, masterKey, pi);
     let pst = seed >>> 0;

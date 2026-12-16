@@ -207,6 +207,10 @@ end
 local vlMagicT={}
 for vlI=1,4 do vlMagicT[vlI]=vlChars[vlRz()] end
 if table.concat(vlMagicT)~=vlMagicOk then error(vlMDam,0) end
+-- Relleno que alimenta (idea 9): 8 bytes tras la magia entran en el hash que
+-- mezcla la clave de cada entrada del pool. Sin ellos no se descifra nada.
+local vlJunk=0
+for vlI=1,8 do vlJunk=(vlJunk*33+vlRz())%4294967296 end
 local vlTemplates=vlRzi()
 for vlI=1,vlTemplates do
   local vlN=vlRzi()
@@ -217,7 +221,7 @@ local vlNP=vlRzi()
 for vlI=1,vlNP do
   -- Clave de la entrada DERIVADA de la master (idea 2): ni el tag ni la
   -- longitud ni los bytes viajan planos ni con clave estatica de 1 byte.
-  local vlSeed=vlMix4(vlM,77,vlI-1,13)
+  local vlSeed=vlMix4(vlMix4(vlM,77,vlI-1,13),vlJunk,vlI-1,17)
   local vlMul=1+2*(vlMix4(vlSeed,3,vlI-1,5)%524286)
   local vlAdd=vlMix4(vlMul,9,vlM,vlI-1)
   local vlPst=vlSeed
