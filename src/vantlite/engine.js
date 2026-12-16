@@ -94,30 +94,35 @@ export function build(source, opts = {}) {
   // La master de la schedule viaja como formula en el prelude del chunk:
   // (vlKey*2654435761 + M0) % 2^32, con M0 constante por build. Igual que en
   // el packer, mezcla la clave STRK que llega por varargs.
-  const chunk = 'local vlKey,vlS,vlChars=...\nlocal vlM=(vlKey*2654435761+' + M0 + ')%4294967296\n' + runtime(opcodes, natives, strs, rng) + '\nreturn vlCreate';
+  const chunk = 'local vlKey,vlS,vlChars=...\nlocal vlM=(vlKey*2654435761+(' + cipher.numExpr(M0, rng) + '))%4294967296\n' + runtime(opcodes, natives, strs, rng) + '\nreturn vlCreate';
   // Tablas POSICIONALES (vlT[1]=indice, vlT[2]=clave, vlT[3]=bytes): los
   // campos nombrados serian renombrados por el pase lexico y la lookup desde
   // las tablas inyectadas daria nil. Los indices numericos sobreviven intactos.
+  // VLR5.1 extiende el cifrado de piezas: ya no es una clave estatica de un
+  // byte (vulnerable a analisis de frecuencia / fuerza bruta de 256 valores),
+  // sino el mismo LCG de 32 bits usado para los bloques de proto (vlT[2]=z,
+  // vlT[3]=mul, vlT[4]=add): el keystream evoluciona byte a byte y solo el
+  // low byte del estado se usa como clave, igual que en vlLoadBlock.
   const loaderSkeleton =
     'local vlRT={}\n' +
     'local vlSB={}\n' +
     'for _,vlT in ipairs(vlRT) do\n' +
-    '  local s={} local kk=vlT[2]\n' +
-    '  for j=1,#vlT[3] do s[j]=string.char((vlT[3][j]-kk)%256) end\n' +
+    '  local s={} local st,mu,ad=vlT[2],vlT[3],vlT[4]\n' +
+    '  for j=1,#vlT[5] do st=(mu*st+ad)%4294967296 s[j]=string.char((vlT[5][j]-st%256)%256) end\n' +
     '  vlSB[vlT[1]]=table.concat(s)\n' +
     'end\n' +
     'local vlVMf=loadstring(table.concat(vlSB))\n' +
     'if not vlVMf then error(vlS({' + strs.vm.join(',') + '}),0) end\n' +
     'local vlCreate=vlVMf(vlKey,vlS,vlChars)\n';
   const wrapA = `(function(...)
-local vlKey=${STRK}
+local vlKey=(${cipher.numExpr(STRK, rng)})
 local function vlS(t)local s={}for i=1,#t do s[i]=string.char((t[i]-vlKey)%256)end return table.concat(s)end
 ${decoder}
 ${cipher.luaInvSbox(cfg, N.INV, N.S)}
 ${cipher.luaDecryptFn(N.DEC, cfg, N)}
 local vlImage,vlHash=vlDecrypt(vlBase64(${cipher.luaStr(b64)}))
-if vlHash~=${hash} then error(vlS({${strs.integrity.join(',')}}),0) end
-${compressed ? inflateLua.split('__VLDAM__').join('vlS({' + strs.lz.join(',') + '})') + '\nvlImage=vlInflate(vlImage,' + originalBytes + ',vlChars)' : ''}
+if vlHash~=(${cipher.numExpr(hash, rng)}) then error(vlS({${strs.integrity.join(',')}}),0) end
+${compressed ? inflateLua.split('__VLDAM__').join('vlS({' + strs.lz.join(',') + '})') + '\nvlImage=vlInflate(vlImage,(' + cipher.numExpr(originalBytes, rng) + '),vlChars)' : ''}
 local vlEnvironment
 pcall(function() if type(getfenv)=="function" then vlEnvironment=getfenv(1) end end)
 if type(vlEnvironment)~="table" then pcall(function() vlEnvironment=_ENV end) end
@@ -172,10 +177,25 @@ end)(${opts.expression ? '' : '...'})`;
   if (cur.length) pieces.push(cur.join(''));
   // El primer campo es el indice de CONTENIDO de la pieza (el loader rearma
   // por ahi); el barajado solo cambia el orden de aparicion en el fuente.
-  const keys = pieces.map(() => 1 + (cipher.u32(rng) % 255));
+  // Cada pieza lleva su propio LCG de 32 bits (z, mul, add) en vez de una
+  // clave estatica de un byte: el keystream nunca se repite dentro de una
+  // pieza, asi que un ataque de frecuencia sobre los bytes cifrados no gana
+  // nada (a diferencia del XOR/suma de clave fija de una version anterior).
+  const pieceKeys = pieces.map(() => ({
+    z: cipher.u32(rng),
+    mul: 1 + 2 * (cipher.u32(rng) % 524286),
+    add: cipher.u32(rng),
+  }));
   const tables = pieces.map((p, j) => {
-    const t = Array.from(Buffer.from(p, 'utf8'), (b) => (b + keys[j]) % 256);
-    return '{' + (j + 1) + ',' + keys[j] + ',{' + t.join(',') + '}}';
+    const k = pieceKeys[j];
+    const bytes = Buffer.from(p, 'utf8');
+    const t = new Array(bytes.length);
+    let st = k.z >>> 0;
+    for (let i = 0; i < bytes.length; i++) {
+      st = (Math.imul(k.mul, st) + k.add) >>> 0;
+      t[i] = (bytes[i] + (st % 256)) % 256;
+    }
+    return '{' + (j + 1) + ',' + k.z + ',' + k.mul + ',' + k.add + ',{' + t.join(',') + '}}';
   });
   const pieceTables = cipher.shuffled(tables, rng);
   const rtName = localMap.vlRT;

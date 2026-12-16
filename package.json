@@ -1,11 +1,11 @@
 {
   "name": "infernus",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Obfuscador de Luau a nivel motor: VantVM (opMask+sbox) + VantLite (pool zigzag + lazy) + KMR2 (lanes) + CFF + anti-dump",
+  "description": "Obfuscador de Luau/Lua 5.1 a nivel motor, un solo engine (Infernus): pool zigzag + lazy decode, wire VLR5.1 con schedule de claves encadenada, lanes KMR2, opMask en operandos, CFF estilo Prometheus con estados senuelo, piezas del runtime cifradas con keystream LCG, numeros magicos ofuscados algebraicamente y anti-dump.",
   "main": "src/infernus.js",
   "scripts": {
-    "test": "node tests/build.mjs"
+    "test": "node tests/build.mjs && node tests/stress.mjs"
   }
 }

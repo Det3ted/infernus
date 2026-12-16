@@ -30,12 +30,44 @@ export function runtime(opcodes, natives = [], strs = null, rng = null) {
   // estado por build (transformacion modular T(x)=(a*x+b)%16384, invertible),
   // bloques barajados y repartidos en 3 rondas. Nunca una cadena if/elseif
   // plana legible: el mapa wire->handler exige lane + permutacion + T.
+  // Estados senuelo (decoy): ids tomados de huecos de 1..127 que ningun
+  // opcode real usa. El wire siempre decodifica a un opcode real, asi que
+  // estas ramas son codigo muerto por construccion (nunca se alcanzan), pero
+  // se mezclan en las mismas rondas, con el mismo formato "if st==ID then do
+  // BODY end st=0" que un handler real: alguien leyendo el dispatch a mano
+  // ve mas ramas que opcodes reales y no puede distinguirlas sin ejecutar.
+  // Como T es una biyeccion (a impar, coprimo con 16384) y los ids base son
+  // todos distintos entre si (reales y senuelo comparten el mismo dominio
+  // 1..127 sin solape), dos ids base distintos jamas colisionan tras el
+  // mismo numero de rondas: anadir senuelos no puede tapar una rama real.
   const emitDispatch = () => {
     const bodies = {};
     for (const [n, b] of H) bodies[n] = b;
-    const names = rng ? cipher.shuffled(Object.keys(bodies), rng) : Object.keys(bodies);
+    const realNames = Object.keys(bodies);
+    const usedVals = new Set(Object.values(opcodes));
+    const free = [];
+    for (let v = 1; v <= 127; v++) if (!usedVals.has(v)) free.push(v);
+    const freeShuffled = rng ? cipher.shuffled(free, rng) : free;
+    const junkBodyPool = [
+      'R[a]=R[b]', 'R[a]=R[b]+R[c]', 'R[a]=R[b]-R[c]', 'R[a]=R[b]*R[c]',
+      'R[a]=not R[b]', 'R[a]=R[b][R[c]]', 'R[a]={}', 'R[a]=R[a]',
+      'R[a]=P.consts[b]', 'R[a]=R[b] and R[c] or R[d]', 'R[a]=#R[b]',
+      'R[a]=R[b]==R[c]', 'top=a', 'R[a]=UPV[b]',
+    ];
+    const junkCount = rng ? Math.min(free.length, 6 + (cipher.u32(rng) % 10)) : Math.min(free.length, 8);
+    const junkNames = [];
+    const junkBase = {};
+    for (let i = 0; i < junkCount; i++) {
+      const jn = '__J' + i;
+      junkNames.push(jn);
+      junkBase[jn] = freeShuffled[i];
+      const pick = rng ? cipher.u32(rng) % junkBodyPool.length : i % junkBodyPool.length;
+      bodies[jn] = junkBodyPool[pick];
+    }
+    const allNames = realNames.concat(junkNames);
+    const names = rng ? cipher.shuffled(allNames, rng) : allNames;
     const base = {};
-    names.forEach((n) => { base[n] = opcodes[n]; });
+    names.forEach((n) => { base[n] = Object.prototype.hasOwnProperty.call(opcodes, n) ? opcodes[n] : junkBase[n]; });
     const k1 = Math.ceil(names.length / 3);
     const k2 = Math.ceil((names.length * 2) / 3);
     const rounds = [names.slice(0, k1), names.slice(k1, k2), names.slice(k2)];
@@ -48,7 +80,7 @@ export function runtime(opcodes, natives = [], strs = null, rng = null) {
         let ok = true;
         for (const n of names) {
           if (!ok) break;
-          const v1 = (a * opcodes[n] + bb) % 16384;
+          const v1 = (a * base[n] + bb) % 16384;
           const v2 = (a * v1 + bb) % 16384;
           if (v1 === 0 || v2 === 0) ok = false;
         }
