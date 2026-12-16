@@ -28,16 +28,18 @@ try {
 
   const b = build(SRC, { engine: 'vantlite', seed: 777 });
   check('vantlite: build completo', typeof b.lua === 'string' && b.lua.length > 1000);
-  check('vantlite: wire VLR4 (lanes + checksum)', b.stats && b.stats.wire === 'VLR4' && b.stats.lanes === true);
+  check('vantlite: wire VLR5 (lanes + bloques cifrados)', b.stats && b.stats.wire === 'VLR5' && b.stats.lanes === true && b.stats.blocks === true);
   const b2 = build(SRC, { engine: 'vantlite', seed: 777 });
   check('vantlite: determinista por semilla', b.lua === b2.lua);
   const b3 = build(SRC, { engine: 'vantlite', seed: 4242 });
   check('vantlite: dispatch por build', b.lua !== b3.lua);
   check('cabecera: linea 1 exacta', b.lua.split('\n')[0] === '-- this file is Protect by Infernus');
-  check('cff: maquina de estados en el dispatch', b.lua.includes('%16384'));
+  check('cff: maquina de estados en el dispatch', b.stats && b.stats.cff === true);
+  check('runtime cifrado: sin fragmentos del VM en el output', !b.lua.includes('maxRegs') && !b.lua.includes('vlNewClosure') && !b.lua.includes('local st=o') && !b.lua.includes('R[a]='));
+  check('runtime cifrado: piezas del chunk', b.stats && b.stats.runtimePieces >= 2);
   check('cff: nada de cadena plana con opcodes visibles', !b.lua.includes('elseif o=='));
   const leaks = ['Hyperium', 'Infernus', 'VantLite', 'imagen daniada', 'error de ejecucion',
-    'bloque alterado', 'REPORT', 'VLR4', 'Damaged image', 'integrity'];
+    'bloque alterado', 'REPORT', 'VLR5', 'Damaged image', 'integrity'];
   const bodyLeak = b.lua.slice(b.lua.indexOf('\n') + 1);
   const found = leaks.filter((w) => bodyLeak.includes(w));
   check('anti-leak: sin strings legibles del motor en el output', found.length === 0 && JSON.stringify(found));
@@ -87,6 +89,14 @@ if okf then __p("__OUT|" .. table.concat(__out, "||")) else __p("__ERR|" .. tost
     const obf = runCase(build(SRC_EXEC, { engine: 'vantlite', seed: 31415 }).lua);
     check('ejecucion: raw produce salida', raw.startsWith('__OUT|13') && raw.includes('5'));
     check('ejecucion: ofuscado == raw (lanes + lazy + checksum al usarse)', raw === obf && raw.length > 0);
+    const COMPILE = '/workspace/tools/luau/luau-compile';
+    if (fs.existsSync(COMPILE)) {
+      const cf = '/tmp/infer_compile_' + Math.random().toString(36).slice(2) + '.lua';
+      fs.writeFileSync(cf, build(SRC_EXEC, { engine: 'vantlite', seed: 2718 }).lua);
+      try { execFileSync(COMPILE, [cf], { encoding: 'utf8' }); check('luau-compile: output compila limpio', true); }
+      catch (e) { check('luau-compile: output compila limpio', false); }
+      finally { try { fs.unlinkSync(cf); } catch {} }
+    }
   }
 } catch (err) {
   console.log('ERROR de build:', err && err.message);

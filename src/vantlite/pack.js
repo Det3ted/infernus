@@ -58,7 +58,7 @@ function constantKey(c) {
         ? 's:' + Buffer.from(c).toString('hex')
         : typeof c + ':' + String(c);
 }
-function encode(programs, templates, opcodes, layout = null, laneKey = null, strKey = 0) {
+function encode(programs, templates, opcodes, layout = null, laneKey = null, strKey = 0, blockKey = null) {
   const out = new Writer(),
     pool = [],
     indices = new Map();
@@ -66,6 +66,19 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null, str
   const encBytes = (buf) => {
     const o = Buffer.allocUnsafe(buf.length);
     for (let i = 0; i < buf.length; i++) o[i] = (buf[i] + strKey) % 256;
+    return o;
+  };
+  // Cifrado por bloque (VLR5): cada bloque de proto viaja cifrado con su
+  // propio LCG de 32 bits (keystream byte = st % 256, exacto en doubles con
+  // mul < 2^20); el runtime lo descifra solo justo antes de parsearlo y
+  // tira el resultado. Un dump de la imagen descifrada no ve ningun proto.
+  const encBlock = (buf, k) => {
+    const o = Buffer.allocUnsafe(buf.length);
+    let st = k.z >>> 0;
+    for (let i = 0; i < buf.length; i++) {
+      st = (Math.imul(st, k.mul) + k.add) >>> 0;
+      o[i] = (buf[i] + (st % 256)) % 256;
+    }
     return o;
   };
   function intern(c) {
@@ -83,7 +96,7 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null, str
   programs.forEach((p) => gather(p.proto));
   // El magic viaja codificado con STRK: un dump de la imagen no ve el
   // formato del motor en claro.
-  for (const b of Buffer.from(layout ? 'VLR2' : 'VLR4')) out.byte((b + strKey) % 256);
+  for (const b of Buffer.from(layout ? 'VLR2' : 'VLR5')) out.byte((b + strKey) % 256);
   out.int(templates.length);
   for (const t of templates) out.bytes(encBytes(Buffer.from(t)));
   out.int(pool.length);
@@ -113,7 +126,22 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null, str
       out.bytes(encBytes(Buffer.isBuffer(c) ? c : Buffer.from(String(c))));
     }
   }
-  function proto(p, out) {
+  // VLR5: cada proto es un bloque plano con clave propia (hash rolling +
+  // LCG de 32 bits). Los records solo llevan descriptores de sus hijos
+  // (hash, clave, id) y los bytes cifrados de todos los bloques van juntos
+  // al final de la imagen: cualquier profundidad se descifra con una sola
+  // pasada de keystream y en reposo no queda ningun proto parseable.
+  const blocks = [];
+  const idOf = new Map();
+  let nid = 0;
+  const assignIds = (p) => {
+    idOf.set(p, nid++);
+    p.protos.forEach(assignIds);
+  };
+  programs.forEach((pr) => assignIds(pr.proto));
+  const byId = new Array(nid);
+  idOf.forEach((id, p) => { byId[id] = p; });
+  function protoRec(p, out) {
     out.int(p.nativeIndex || 0);
     out.int(p.params);
     out.byte(p.isVararg ? 1 : 0);
@@ -153,22 +181,43 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null, str
     }
     if (layout) out.bytes(code.finish());
     out.int(p.protos.length);
-    // Children are length-framed so the runtime can skip them at load and
-    // decode each one lazily on first closure creation. Cada frame lleva
-    // ahora el checksum de sus propios bytes descifrados, que el runtime
-    // verifica AL USARLO (anti-dump: un bloque parcheado muere al ejecutarse).
     for (const child of p.protos) {
-      const w = new Writer();
-      proto(child, w);
-      const block = w.finish();
-      out.int(blockHash(block));
-      out.bytes(block);
+      const B = blocks[idOf.get(child)];
+      out.int(B.hash);
+      out.int(B.k.mul);
+      out.int(B.k.add);
+      out.int(B.k.z);
+      out.int(idOf.get(child));
     }
+  }
+  // Los ids van en pre-orden (padre antes que hijos), asi que recorrerlos al
+  // reves construye cada bloque con los de sus hijos ya resueltos.
+  for (let i = nid - 1; i >= 0; i--) {
+    const p = byId[i];
+    const w = new Writer();
+    protoRec(p, w);
+    const plain = w.finish();
+    blocks[i] = {
+      plain,
+      hash: blockHash(plain),
+      k: blockKey ? blockKey() : { mul: 1, add: 0, z: 0 },
+    };
   }
   out.int(programs.length);
   for (const p of programs) {
     out.byte(p.requireSuccess ? 1 : 0);
-    proto(p.proto, out);
+    const B = blocks[idOf.get(p.proto)];
+    out.int(B.hash);
+    out.int(B.k.mul);
+    out.int(B.k.add);
+    out.int(B.k.z);
+    out.int(idOf.get(p.proto));
+  }
+  out.int(nid);
+  for (let i = 0; i < nid; i++) out.int(blocks[i].plain.length);
+  for (let i = 0; i < nid; i++) {
+    const enc = encBlock(blocks[i].plain, blocks[i].k);
+    for (const b of enc) out.byte(b);
   }
   return { bytes: out.finish(), constants: pool.length };
 }

@@ -47,9 +47,10 @@ export function build(source, opts = {}) {
     err: encStr('[Hyperium] error de ejecucion'),
     blok: encStr('[Infernus] bloque alterado'),
     hook: encStr('__INFERNUS_DUMP_REPORT__'),
-    magic: encStr('VLR4'),
+    magic: encStr('VLR5'),
     integrity: encStr('[Hyperium] Image integrity check failed'),
     lz: encStr('[VantLite] Damaged image'),
+    vm: encStr('[Infernus] runtime daniado'),
   };
   const image = encode(
     [{ requireSuccess: false, proto: reg }],
@@ -62,6 +63,13 @@ export function build(source, opts = {}) {
     // STRK llega al encoder: magic, templates y strings del pool viajan
     // codificados en la imagen (un dump no ve nada legible).
     STRK,
+    // Clave de cifrado por bloque (VLR5): cada frame de proto, raiz incluida,
+    // viaja con su propio LCG (mul, add, seed) derivado del rng del build.
+    () => ({
+      mul: 1 + 2 * (cipher.u32(rng) % 524287),
+      add: (cipher.u32(rng) | 1) >>> 0,
+      z: cipher.u32(rng),
+    }),
   );
   const originalBytes = image.bytes.length;
   const zipped = compress(image.bytes);
@@ -79,7 +87,26 @@ export function build(source, opts = {}) {
   const decoder = cipher
     .luaTables(cfg, N)
     .replace(/\{1,2,4,8,16,32,64,128\}\[/g, '({1,2,4,8,16,32,64,128})[');
-  const wrapped = `(function(...)
+  // El VM entero (vlCreate) viaja cifrado por piezas: el chunk es
+  // autocontenido, recibe vlKey, vlS y vlChars como varargs y devuelve el
+  // executor. En el output no queda ni un bloque legible del motor: solo el
+  // payload cifrado, tablas numericas y el loader.
+  const chunk = 'local vlKey,vlS,vlChars=...\n' + runtime(opcodes, natives, strs, rng) + '\nreturn vlCreate';
+  // Tablas POSICIONALES (vlT[1]=indice, vlT[2]=clave, vlT[3]=bytes): los
+  // campos nombrados serian renombrados por el pase lexico y la lookup desde
+  // las tablas inyectadas daria nil. Los indices numericos sobreviven intactos.
+  const loaderSkeleton =
+    'local vlRT={}\n' +
+    'local vlSB={}\n' +
+    'for _,vlT in ipairs(vlRT) do\n' +
+    '  local s={} local kk=vlT[2]\n' +
+    '  for j=1,#vlT[3] do s[j]=string.char((vlT[3][j]-kk)%256) end\n' +
+    '  vlSB[vlT[1]]=table.concat(s)\n' +
+    'end\n' +
+    'local vlVMf=loadstring(table.concat(vlSB))\n' +
+    'if not vlVMf then error(vlS({' + strs.vm.join(',') + '}),0) end\n' +
+    'local vlCreate=vlVMf(vlKey,vlS,vlChars)\n';
+  const wrapA = `(function(...)
 local vlKey=${STRK}
 local function vlS(t)local s={}for i=1,#t do s[i]=string.char((t[i]-vlKey)%256)end return table.concat(s)end
 ${decoder}
@@ -92,15 +119,14 @@ local vlEnvironment
 pcall(function() if type(getfenv)=="function" then vlEnvironment=getfenv(1) end end)
 if type(vlEnvironment)~="table" then pcall(function() vlEnvironment=_ENV end) end
 if type(vlEnvironment)~="table" then vlEnvironment=_G end
-${renameOutsideStrings(runtime(opcodes, natives, strs, rng), {})}
-local vlExecute=vlCreate(vlImage,vlEnvironment)
+` + loaderSkeleton;
+  const wrapB = `local vlExecute=vlCreate(vlImage,vlEnvironment)
 vlImage=nil
 return vlExecute(...)
 end)(${opts.expression ? '' : '...'})`;
-  // Rename lexico completo (tecnica Kingmor, nunca regex dentro de strings):
-  // cada identificador generado recibe un nombre corto por build; quedan solo
-  // los nombres de la biblioteca estandar y palabras clave. Nada del motor
-  // queda legible en el output.
+  // Rename lexico completo (tecnica Kingmor, nunca regex dentro de strings)
+  // con UN mapa sobre wrapper y chunk: la llamada del wrapper y el return del
+  // chunk quedan con el mismo identificador.
   const RESERVED = new Set([
     'and', 'break', 'do', 'else', 'elseif', 'end', 'false', 'for', 'function',
     'goto', 'if', 'in', 'local', 'nil', 'not', 'or', 'repeat', 'return', 'then',
@@ -108,23 +134,52 @@ end)(${opts.expression ? '' : '...'})`;
     '_ENV', '_G', 'getfenv', 'getgenv', 'error', 'pcall', 'xpcall', 'type',
     'select', 'tonumber', 'tostring', 'string', 'table', 'math', 'unpack',
     'rawget', 'rawset', 'rawequal', 'assert', 'setmetatable', 'getmetatable',
-    'next', 'ipairs', 'pairs', 'os', 'coroutine',
+    'next', 'ipairs', 'pairs', 'os', 'coroutine', 'loadstring',
+    'print', 'warn', 'getgenv', 'game', 'task', 'script', 'shared', 'workspace',
     'n', 'byte', 'sub', 'char', 'concat', 'floor', 'pack', 'find', 'format',
     'gmatch', 'gsub', 'len', 'rep', 'insert', 'remove', 'sort', 'abs', 'max',
     'min', 'ceil', 'huge', 'random', 'clock', 'time',
   ]);
   const seen = new Set();
   const names = [];
-  for (const [kind, text] of spans(wrapped)) {
+  for (const [kind, text] of spans(wrapA + wrapB + chunk)) {
     if (kind !== 'name' || RESERVED.has(text) || seen.has(text)) continue;
     seen.add(text);
     names.push(text);
   }
-  const renamed = renameOutsideStrings(
-    wrapped,
-    makeLocalMap(opts.seedHex || 'infernus', names, RESERVED),
-  );
-  const lua = '-- this file is Protect by Infernus\n' + (opts.expression ? '' : 'return ') + compact(renamed) + '\n';
+  const localMap = makeLocalMap(opts.seedHex || 'infernus', names, RESERVED);
+  const wrapAC = compact(renameOutsideStrings(wrapA, localMap));
+  const wrapBC = compact(renameOutsideStrings(wrapB, localMap));
+  const chunkC = compact(renameOutsideStrings(chunk, localMap));
+  // Partir el chunk RENOMBRADO en piezas por frontera de token (los spans no
+  // cortan dentro de literales) y cifrar cada pieza con su propia clave; el
+  // orden viaja barajado y el loader lo rearma por indice. Las tablas son
+  // numeros puros: se inyectan en el loader ya renombrado.
+  const toks = spans(chunkC);
+  const np = Math.min(8, Math.max(2, Math.round(chunkC.length / 3000)));
+  const target = Math.ceil(chunkC.length / np);
+  const pieces = [];
+  let cur = [];
+  let curLen = 0;
+  for (const t of toks) {
+    cur.push(t[1]);
+    curLen += t[1].length;
+    if (curLen >= target) { pieces.push(cur.join('')); cur = []; curLen = 0; }
+  }
+  if (cur.length) pieces.push(cur.join(''));
+  // El primer campo es el indice de CONTENIDO de la pieza (el loader rearma
+  // por ahi); el barajado solo cambia el orden de aparicion en el fuente.
+  const keys = pieces.map(() => 1 + (cipher.u32(rng) % 255));
+  const tables = pieces.map((p, j) => {
+    const t = Array.from(Buffer.from(p, 'utf8'), (b) => (b + keys[j]) % 256);
+    return '{' + (j + 1) + ',' + keys[j] + ',{' + t.join(',') + '}}';
+  });
+  const pieceTables = cipher.shuffled(tables, rng);
+  const rtName = localMap.vlRT;
+  const needle = rtName + '={}';
+  if (!wrapAC.includes(needle)) { throw new Error('VantLite: loader table no encontrada'); }
+  const wrapFinal = wrapAC.replace(needle, rtName + '={' + pieceTables.join(',') + '}');
+  const lua = '-- this file is Protect by Infernus\n' + (opts.expression ? '' : 'return ') + wrapFinal + '\n' + wrapBC + '\n';
   return {
     lua,
     stats: {
@@ -137,8 +192,11 @@ end)(${opts.expression ? '' : '...'})`;
       instructions: program.stats.n,
       protos: program.stats.protos,
       nativeFactories: natives.length,
-      wire: 'VLR4',
+      wire: 'VLR5',
       lanes: true,
+      blocks: true,
+      cff: chunkC.includes('%16384'),
+      runtimePieces: pieces.length,
     },
   };
 }

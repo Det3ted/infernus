@@ -86,6 +86,7 @@ end
 local vlPack=table.pack or function(...) return {n=select('#',...),...} end
 local vlUnpack=table.unpack or unpack
 local vlPos=1
+local vlOffs,vlLens
 local function vlRb()
   local b=vlByte(vlImage,vlPos)
   if not b then error(vlMDam,0) end
@@ -163,10 +164,11 @@ local function vlProto()
   p.laz={}
   for vlI=1,npp do
     local cs=vlRi()
-    local cl=vlRi()
-    if vlPos+cl>#vlImage+1 then error(vlMDam,0) end
-    p.laz[vlI]={pos=vlPos,len=cl,cs=cs}
-    vlPos=vlPos+cl
+    local km=vlRi()
+    local ka=vlRi()
+    local kz=vlRi()
+    local bid=vlRi()
+    p.laz[vlI]={cs=cs,mul=km,add=ka,z=kz,id=bid}
   end
   return p
 end
@@ -175,26 +177,47 @@ pcall(function()
   local e=(type(getfenv)=="function" and getfenv(1)) or _ENV or _G
   if type(e)=="table" then vlHook=rawget(e,vlHookName) end
 end)
-local function vlBlockHash(vlFrom,vlTo)
-  local h=0
-  for vlI=vlFrom,vlTo do h=(h*33+vlByte(vlImage,vlI))%4294967296 end
-  return h
+local function vlIndex()
+  local nb=vlRi()
+  local lens={}
+  for vlI=1,nb do lens[vlI]=vlRi() end
+  vlLens={}
+  vlOffs={}
+  local cur=vlPos
+  for vlI=1,nb do
+    vlOffs[vlI-1]=cur
+    vlLens[vlI-1]=lens[vlI]
+    cur=cur+lens[vlI]
+  end
 end
-local function vlEnsure(P,i)
-  local e=P.laz[i]
+local function vlLoadBlock(e)
   if e.p then return e.p end
-  -- Checksum del bloque YA DESCIFRADO al usarse: si el bloque esta parcheado
-  -- en memoria, muere aqui, no al cargar. Reportar primero, corte despues.
-  if vlBlockHash(e.pos,e.pos+e.len-1)~=e.cs then
+  local pos=vlOffs[e.id]
+  local len=vlLens[e.id]
+  if not pos or not len then error(vlMDam,0) end
+  local enc=vlSub(vlImage,pos,pos+len-1)
+  local st=e.z
+  local d={}
+  for vlI=1,len do
+    st=(st*e.mul+e.add)%4294967296
+    d[vlI]=string.char((vlByte(enc,vlI)-st%256)%256)
+  end
+  d=table.concat(d)
+  -- Checksum del bloque YA DESCIFRADO: si el bloque esta parcheado en
+  -- memoria, muere aqui, no al cargar. Reportar primero, corte despues.
+  local h=0
+  for vlI=1,len do h=(h*33+vlByte(d,vlI))%4294967296 end
+  if h~=e.cs then
     if type(vlHook)=="function" then pcall(vlHook,"vlblock") end
     error(vlMBlok,0)
   end
-  local sv=vlPos
-  vlPos=e.pos
-  local d=vlProto()
-  vlPos=sv
-  e.p=d
-  return d
+  local sv,sp=vlImage,vlPos
+  vlImage=d
+  vlPos=1
+  local p=vlProto()
+  vlImage,vlPos=sv,sp
+  e.p=p
+  return p
 end
 local function vlNewClosure(P,UPV,ENV)
   return function(...)
@@ -300,7 +323,7 @@ ${br('CALL4', `local f=R[a]
       if f==nil then error(vlMErr,0) end
       if b==0 then f(R[a+1], R[a+2], R[a+3], R[a+4]) elseif b==1 then R[a]=f(R[a+1], R[a+2], R[a+3], R[a+4]) else local res=vlPack(f(R[a+1], R[a+2], R[a+3], R[a+4])) for i=1,b do R[a+i-1]=res[i] end end
       pc=pc+1`)}
-${br('CLOSURE', `local Q=vlEnsure(P,b)
+${br('CLOSURE', `local Q=vlLoadBlock(P.laz[b])
       local uv={}
       for i=1,#Q.uvs do
         local enc=Q.uvs[i]
@@ -367,13 +390,18 @@ end
 local vlRoot
 local function vlBuild()
   local nprog=vlRi()
-  local protos={}
+  local last
   for vlI=1,nprog do
-    local rs=vlRb()==1
-    local pr=vlProto()
-    protos[vlI]={rs,pr}
+    vlRb()
+    local cs=vlRi()
+    local km=vlRi()
+    local ka=vlRi()
+    local kz=vlRi()
+    local bid=vlRi()
+    last={cs=cs,mul=km,add=ka,z=kz,id=bid}
   end
-  vlRoot=protos[#protos][2]
+  vlIndex()
+  vlRoot=vlLoadBlock(last)
 end
 vlBuild()
 if vlRoot.nat>0 and vlNative[vlRoot.nat] then return vlNative[vlRoot.nat] end
