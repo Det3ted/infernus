@@ -252,6 +252,16 @@ for vlI=1,vlNP do
   elseif t==6 then
     local v=vlPV()
     vlPool[vlI]=(v%2==0) and v/2 or -(v+1)/2
+  elseif t==7 then
+    -- Constantes sintetizadas (idea 13): tres partes y dos ops derivadas
+    -- de la master de la entrada; el numero real jamas viajo al pool.
+    local z1,z2,z3=vlPV(),vlPV(),vlPV()
+    local p1=(z1%2==0) and z1/2 or -(z1+1)/2
+    local p2=(z2%2==0) and z2/2 or -(z2+1)/2
+    local p3=(z3%2==0) and z3/2 or -(z3+1)/2
+    local os=vlMix4(vlMul,5,vlI-1,7)%4
+    local u1=(os>=2) and (p1-p2) or (p1+p2)
+    vlPool[vlI]=(os%2==1) and (u1-p3) or (u1+p3)
   else
     local vlN=vlPV()
     local vlRaw={}

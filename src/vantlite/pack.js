@@ -180,8 +180,20 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null, str
         !Object.is(c, -0) &&
         Math.abs(c) <= 2147483647
       ) {
-        wB(6);
-        wV(c >= 0 ? c * 2 : -c * 2 - 1);
+        // Constantes sintetizadas (idea 13): el numero NUNCA viaja como tal.
+        // Tres partes (p1,p2,p3) en zigzag y dos ops derivadas de la master
+        // de la entrada; el runtime compone ((p1 op1 p2) op2 p3). Un dump del
+        // pool ve numeros sin relacion con el valor real.
+        const os = vlMix(pmul, 5, pi, 7) % 4;
+        const pa = (vlMix(masterKey, 31, pi, 1) % 512) - 255;
+        const pc = (vlMix(masterKey, 41, pi, 2) % 512) - 255;
+        const u1 = os % 2 === 0 ? c - pc : c + pc;
+        const pb = os >= 2 ? pa - u1 : u1 - pa;
+        const zz = (n) => (n >= 0 ? n * 2 : -n * 2 - 1);
+        wB(7);
+        wV(zz(pa));
+        wV(zz(pb));
+        wV(zz(pc));
       } else {
         wB(3);
         const sb = Buffer.from(
