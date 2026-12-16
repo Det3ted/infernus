@@ -1,10 +1,18 @@
-// Test de builds reales de Infernus: ambos motores, determinismo por semilla
-// y dispatch aleatorizado por build (semilla distinta => salida distinta).
+// Tests de Infernus: builds reales de ambos motores, determinismo por semilla,
+// dispatch aleatorizado por build y ejecucion comparada raw vs ofuscado bajo luau.
+import fs from 'fs';
+import { execFileSync } from 'child_process';
 import { build } from '../src/infernus.js';
 
 const SRC = `local t = {}
 for i = 1, 3 do t[i] = i * 2 end
 return t[3]
+`;
+// Con funcion anidada: ejercita lazy decode (vlEnsure) y checksum por bloque.
+const SRC_EXEC = `local function suma(a, b) return a + b end
+local t = {}
+for i = 1, 3 do t[i] = suma(i, 10) end
+print(t[3], #t, suma(2, 3))
 `;
 let ok = 0, total = 0;
 const check = (name, cond) => { total++; if (cond) ok++; else console.log('FALLA: ' + name); };
@@ -20,11 +28,37 @@ try {
 
   const b = build(SRC, { engine: 'vantlite', seed: 777 });
   check('vantlite: build completo', typeof b.lua === 'string' && b.lua.includes('vlChars'));
-  check('vantlite: wire VLR3', b.stats && b.stats.wire === 'VLR3');
+  check('vantlite: wire VLR4 (lanes + checksum)', b.stats && b.stats.wire === 'VLR4' && b.stats.lanes === true);
   const b2 = build(SRC, { engine: 'vantlite', seed: 777 });
   check('vantlite: determinista por semilla', b.lua === b2.lua);
   const b3 = build(SRC, { engine: 'vantlite', seed: 4242 });
   check('vantlite: dispatch por build', b.lua !== b3.lua);
+
+  const LUAU = '/workspace/tools/luau/luau';
+  if (fs.existsSync(LUAU)) {
+    const runCase = (script) => {
+      const wrapped = `local __out = {}
+local __p = print
+print = function(...) local t = {} for i = 1, select('#', ...) do t[i] = tostring(select(i, ...)) end __out[#__out + 1] = table.concat(t, "\\t") end
+local __f = function(...)
+${script}
+end
+local okf, errf = pcall(__f)
+if okf then __p("__OUT|" .. table.concat(__out, "||")) else __p("__ERR|" .. tostring(errf)) end
+`;
+      const f = `/tmp/infer_case_${Math.random().toString(36).slice(2)}.lua`;
+      fs.writeFileSync(f, wrapped);
+      try {
+        return execFileSync(LUAU, [f], { encoding: 'utf8' }).trim();
+      } catch (e) {
+        return 'EXECFAIL|' + String((e && e.stderr) || (e && e.message) || e);
+      } finally { try { fs.unlinkSync(f); } catch {} }
+    };
+    const raw = runCase(SRC_EXEC);
+    const obf = runCase(build(SRC_EXEC, { engine: 'vantlite', seed: 31415 }).lua);
+    check('ejecucion: raw produce salida', raw.startsWith('__OUT|13') && raw.includes('5'));
+    check('ejecucion: ofuscado == raw (lanes + lazy + checksum al usarse)', raw === obf && raw.length > 0);
+  }
 } catch (err) {
   console.log('ERROR de build:', err && err.message);
   process.exit(1);

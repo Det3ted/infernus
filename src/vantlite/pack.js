@@ -1,7 +1,7 @@
 'use strict';
 
 // VantLite's compact register-image container: VLI2 adds prototype code lanes
-// and permuted operands; the no-layout API emits VLR3, whose child prototypes
+// and permuted operands; the no-layout API emits VLR4, whose child prototypes
 // are length-framed so the runtime decodes each one lazily on first use. Both
 // use variable-arity records, pooled constants/upvalues and a per-build opcode
 // map. Neither is the retired four-word/permuted stack-machine image.
@@ -42,6 +42,13 @@ class Writer {
     );
   }
 }
+// Misma recurrencia del hash rolling del contenedor (h*33+b mod 2^32), aplicada
+// a un bloque de proto; el runtime la recalcula al decodificar (checksum al usarse).
+function blockHash(bytes) {
+  let h = 0;
+  for (let i = 0; i < bytes.length; i++) h = (h * 33 + bytes[i]) % 4294967296;
+  return h;
+}
 function constantKey(c) {
   return c == null
     ? 'nil'
@@ -51,7 +58,7 @@ function constantKey(c) {
         ? 's:' + Buffer.from(c).toString('hex')
         : typeof c + ':' + String(c);
 }
-function encode(programs, templates, opcodes, layout = null) {
+function encode(programs, templates, opcodes, layout = null, laneKey = null) {
   const out = new Writer(),
     pool = [],
     indices = new Map();
@@ -68,7 +75,7 @@ function encode(programs, templates, opcodes, layout = null) {
     p.protos.forEach(gather);
   }
   programs.forEach((p) => gather(p.proto));
-  for (const b of Buffer.from(layout ? 'VLR2' : 'VLR3')) out.byte(b);
+  for (const b of Buffer.from(layout ? 'VLR2' : 'VLR4')) out.byte(b);
   out.int(templates.length);
   for (const t of templates) out.bytes(Buffer.from(t));
   out.int(pool.length);
@@ -105,6 +112,14 @@ function encode(programs, templates, opcodes, layout = null) {
     out.int(p.params);
     out.byte(p.isVararg ? 1 : 0);
     out.int(p.maxRegs);
+    // Lane evolution (estilo KMR2): cada proto lleva su propia clave de lane
+    // (seed, step) escrita en la imagen; el opcode en el alambre de la
+    // instruccion i es el opcode semantico rotado por la lane de su posicion,
+    // asi que el dispatch en efecto cambia mientras el programa avanza y una
+    // spec estatica sin las claves por build no decodifica nada.
+    const key = laneKey ? laneKey() : { seed: 0, step: 1 };
+    out.int(key.seed);
+    out.int(key.step);
     out.int(p.consts.length);
     for (const c of p.consts) out.int(intern(c));
     out.int(p.upvals.length);
@@ -113,23 +128,35 @@ function encode(programs, templates, opcodes, layout = null) {
     code.int(p.code.length);
     let lane = layout ? 1 + layout.int(126) : 0;
     if (layout) code.int(lane);
-    for (const [op, ...args] of p.code) {
+    for (let idx = 0; idx < p.code.length; idx++) {
+      const [op, ...args] = p.code[idx];
       if (ARITY[op] !== args.length) throw Error('VantLite: invalid register record');
-      const encoded = layout ? (opcodes[op] - 1 + lane) % 127 + 1 : opcodes[op];
-      code.int(encoded);
+      let encoded;
       if (layout) {
+        encoded = (opcodes[op] - 1 + lane) % 127 + 1;
+        code.int(encoded);
         for (const slot of layout.order) if (slot <= args.length) code.int(args[slot - 1]);
         lane = (lane * 73 + encoded) % 127;
-      } else for (const a of args) code.int(a);
+      } else {
+        // Opcode en el alambre rotado por la lane de esta posicion (1-based).
+        const l = (key.seed + (idx + 1) * key.step) % 127;
+        encoded = ((opcodes[op] - 1 + l) % 127) + 1;
+        code.int(encoded);
+        for (const a of args) code.int(a);
+      }
     }
     if (layout) out.bytes(code.finish());
     out.int(p.protos.length);
     // Children are length-framed so the runtime can skip them at load and
-    // decode each one lazily on first closure creation.
+    // decode each one lazily on first closure creation. Cada frame lleva
+    // ahora el checksum de sus propios bytes descifrados, que el runtime
+    // verifica AL USARLO (anti-dump: un bloque parcheado muere al ejecutarse).
     for (const child of p.protos) {
       const w = new Writer();
       proto(child, w);
-      out.bytes(w.finish());
+      const block = w.finish();
+      out.int(blockHash(block));
+      out.bytes(block);
     }
   }
   out.int(programs.length);

@@ -50,7 +50,7 @@ local function vlRs(n)
   return s
 end
 local vlMagic=vlRs(4)
-if vlMagic~="VLR3" then error("[Hyperium] imagen daniada",0) end
+if vlMagic~="VLR4" then error("[Hyperium] imagen daniada",0) end
 local vlTemplates=vlRi()
 for vlI=1,vlTemplates do vlRs(vlRi()) end
 local vlPool={}
@@ -71,6 +71,8 @@ local function vlProto()
   p.params=vlRi()
   p.isVararg=vlRb()==1
   p.maxRegs=vlRi()
+  p.lseed=vlRi()
+  p.lstep=vlRi()
   local nc=vlRi()
   p.consts={}
   for vlI=1,nc do p.consts[vlI]=vlPool[vlRi()] end
@@ -80,26 +82,44 @@ local function vlProto()
   local nin=vlRi()
   p.code={}
   for vlI=1,nin do
-    local op=vlRi()
-    local rec={op}
-    local na=vlAR[op]
+    local wire=vlRi()
+    local o=(wire-1-(p.lseed+vlI*p.lstep)%127)%127+1
+    local na=vlAR[o]
     if not na then error("[Hyperium] imagen daniada",0) end
+    local rec={wire}
     for vlJ=2,na+1 do rec[vlJ]=vlRi() end
     p.code[vlI]=rec
   end
   local npp=vlRi()
   p.laz={}
   for vlI=1,npp do
+    local cs=vlRi()
     local cl=vlRi()
     if vlPos+cl>#vlImage+1 then error("[Hyperium] imagen daniada",0) end
-    p.laz[vlI]={pos=vlPos,len=cl}
+    p.laz[vlI]={pos=vlPos,len=cl,cs=cs}
     vlPos=vlPos+cl
   end
   return p
 end
+local vlHook
+pcall(function()
+  local e=(type(getfenv)=="function" and getfenv(1)) or _ENV or _G
+  if type(e)=="table" then vlHook=rawget(e,"__INFERNUS_DUMP_REPORT__") end
+end)
+local function vlBlockHash(vlFrom,vlTo)
+  local h=0
+  for vlI=vlFrom,vlTo do h=(h*33+vlByte(vlImage,vlI))%4294967296 end
+  return h
+end
 local function vlEnsure(P,i)
   local e=P.laz[i]
   if e.p then return e.p end
+  -- Checksum del bloque YA DESCIFRADO al usarse: si el bloque esta parcheado
+  -- en memoria, muere aqui, no al cargar. Reportar primero, corte despues.
+  if vlBlockHash(e.pos,e.pos+e.len-1)~=e.cs then
+    if type(vlHook)=="function" then pcall(vlHook,"vlblock") end
+    error("[Infernus] bloque alterado",0)
+  end
   local sv=vlPos
   vlPos=e.pos
   local d=vlProto()
@@ -125,7 +145,8 @@ local function vlNewClosure(P,UPV,ENV)
   local pc=1
   while true do
     local rec=code[pc]
-    local o,a,b,c,d=rec[1],rec[2],rec[3],rec[4],rec[5]
+    local o=(rec[1]-1-(P.lseed+pc*P.lstep)%127)%127+1
+    local a,b,c,d=rec[2],rec[3],rec[4],rec[5]
 ${'    '}if o==${opcodes.K} then
       R[a]=P.consts[b]
       pc=pc+1

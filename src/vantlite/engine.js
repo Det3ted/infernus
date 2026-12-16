@@ -34,7 +34,15 @@ export function build(source, opts = {}) {
   const rng = cipher.makeRng(opts.seedHex ? Buffer.from(opts.seedHex, 'hex') : null);
   const values = cipher.shuffled(Array.from({ length: 127 }, (_, i) => i + 1), rng);
   const opcodes = Object.fromEntries(Object.keys(ARITY).map((op, i) => [op, values[i]]));
-  const image = encode([{ requireSuccess: false, proto: reg }], [], opcodes, null);
+  const image = encode(
+    [{ requireSuccess: false, proto: reg }],
+    [],
+    opcodes,
+    null,
+    // Lane keys por proto, consumidas en el mismo orden en que el encoder
+    // recorre los protos; quedan dentro de la imagen cifrada.
+    () => ({ seed: cipher.u32(rng) % 127, step: 1 + (cipher.u32(rng) % 126) }),
+  );
   const originalBytes = image.bytes.length;
   const zipped = compress(image.bytes);
   const compressed = zipped.length + 16 < originalBytes;
@@ -75,7 +83,8 @@ end)(${opts.expression ? '' : '...'})`;
       instructions: program.stats.n,
       protos: program.stats.protos,
       nativeFactories: natives.length,
-      wire: 'VLR3',
+      wire: 'VLR4',
+      lanes: true,
     },
   };
 }
