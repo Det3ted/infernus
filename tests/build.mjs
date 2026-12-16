@@ -27,7 +27,7 @@ try {
   check('vantvm: dispatch por build', a.code !== a3.code);
 
   const b = build(SRC, { engine: 'vantlite', seed: 777 });
-  check('vantlite: build completo', typeof b.lua === 'string' && b.lua.includes('vlChars'));
+  check('vantlite: build completo', typeof b.lua === 'string' && b.lua.length > 1000);
   check('vantlite: wire VLR4 (lanes + checksum)', b.stats && b.stats.wire === 'VLR4' && b.stats.lanes === true);
   const b2 = build(SRC, { engine: 'vantlite', seed: 777 });
   check('vantlite: determinista por semilla', b.lua === b2.lua);
@@ -37,6 +37,11 @@ try {
     'bloque alterado', 'REPORT', 'VLR4', 'Damaged image', 'integrity'];
   const found = leaks.filter((w) => b.lua.includes(w));
   check('anti-leak: sin strings legibles del motor en el output', found.length === 0 && JSON.stringify(found));
+  const idLeaks = b.lua.match(/\bvl[A-Z][A-Za-z0-9]*/g) || [];
+  check('anti-leak ids: rename lexico completo (ningun vl*)', idLeaks.length === 0 && JSON.stringify(idLeaks));
+  const ids2 = (build(SRC, { engine: 'vantlite', seed: 4242 }).lua.match(/_[0-9a-f]{6}\b/g) || []).filter((v, i, a) => a.indexOf(v) === i);
+  const idsB = (b.lua.match(/_[0-9a-f]{6}\b/g) || []).filter((v, i, a) => a.indexOf(v) === i);
+  check('rename por build: nombres distintos por semilla', idsB.length > 5 && idsB.join() !== ids2.join());
 
   const LUAU = '/workspace/tools/luau/luau';
   if (fs.existsSync(LUAU)) {

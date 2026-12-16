@@ -5,7 +5,7 @@
 import { compileProgram, CompileError } from './compiler.js';
 import { lower, ARITY } from './register.js';
 import { encode, compress, inflateLua } from './pack.js';
-import { compact, privateNames, renameOutsideStrings } from './lua.js';
+import { compact, renameOutsideStrings, makeLocalMap, spans } from './lua.js';
 import { runtime } from './runtime.js';
 import { collectNatives } from './native.js';
 import cipher from './cipher.js';
@@ -89,7 +89,34 @@ local vlExecute=vlCreate(vlImage,vlEnvironment)
 vlImage=nil
 return vlExecute(...)
 end)(${opts.expression ? '' : '...'})`;
-  const lua = (opts.expression ? '' : 'return ') + compact(privateNames(wrapped)) + '\n';
+  // Rename lexico completo (tecnica Kingmor, nunca regex dentro de strings):
+  // cada identificador generado recibe un nombre corto por build; quedan solo
+  // los nombres de la biblioteca estandar y palabras clave. Nada del motor
+  // queda legible en el output.
+  const RESERVED = new Set([
+    'and', 'break', 'do', 'else', 'elseif', 'end', 'false', 'for', 'function',
+    'goto', 'if', 'in', 'local', 'nil', 'not', 'or', 'repeat', 'return', 'then',
+    'true', 'until', 'while', 'continue', 'export', 'type',
+    '_ENV', '_G', 'getfenv', 'getgenv', 'error', 'pcall', 'xpcall', 'type',
+    'select', 'tonumber', 'tostring', 'string', 'table', 'math', 'unpack',
+    'rawget', 'rawset', 'rawequal', 'assert', 'setmetatable', 'getmetatable',
+    'next', 'ipairs', 'pairs', 'os', 'coroutine',
+    'n', 'byte', 'sub', 'char', 'concat', 'floor', 'pack', 'find', 'format',
+    'gmatch', 'gsub', 'len', 'rep', 'insert', 'remove', 'sort', 'abs', 'max',
+    'min', 'ceil', 'huge', 'random', 'clock', 'time',
+  ]);
+  const seen = new Set();
+  const names = [];
+  for (const [kind, text] of spans(wrapped)) {
+    if (kind !== 'name' || RESERVED.has(text) || seen.has(text)) continue;
+    seen.add(text);
+    names.push(text);
+  }
+  const renamed = renameOutsideStrings(
+    wrapped,
+    makeLocalMap(opts.seedHex || 'infernus', names, RESERVED),
+  );
+  const lua = (opts.expression ? '' : 'return ') + compact(renamed) + '\n';
   return {
     lua,
     stats: {
