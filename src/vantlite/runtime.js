@@ -176,8 +176,11 @@ local function vlProto()
     local o=(wire-1-(p.lseed+vlI*p.lstep)%127)%127+1
     local na=vlAR[o]
     if not na then error(vlMDam,0) end
+    -- opMask (pilar VantVM): operandos enmascarados con la fase de la
+    -- instruccion; des-enmascarar al fetch, la imagen solo tiene la mascara.
+    local m=(p.lseed*48271+vlI*p.lstep*69069)%4294967296
     local rec={wire}
-    for vlJ=2,na+1 do rec[vlJ]=vlRi() end
+    for vlJ=2,na+1 do rec[vlJ]=(vlRi()-m)%4294967296 end
     p.code[vlI]=rec
   end
   local npp=vlRi()

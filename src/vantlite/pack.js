@@ -188,7 +188,11 @@ function encode(programs, templates, opcodes, layout = null, laneKey = null, str
         const l = (key.seed + (idx + 1) * key.step) % 127;
         encoded = ((opcodes[op] - 1 + l) % 127) + 1;
         code.int(encoded);
-        for (const a of args) code.int(a);
+        // opMask (pilar VantVM): los operandos viajan enmascarados con una
+        // fase que evoluciona por instruccion; el runtime des-enmascara al
+        // fetch. Sin el seed/step del proto la spec estatica no lee nada.
+        const m = (key.seed * 48271 + (idx + 1) * key.step * 69069) % 4294967296;
+        for (const a of args) code.int((a + m) % 4294967296);
       }
     }
     if (layout) out.bytes(code.finish());
